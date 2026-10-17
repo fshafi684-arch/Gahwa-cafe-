@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="am">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ጋህዋ ካፌ - የተጠቃሚ እና የስራ ማስኬጃ መመሪያ</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Ethiopic:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --primary: #1B4D3E;
+      --primary-light: #EBF5F0;
+      --gold: #C5A059;
+      --dark: #0F172A;
+      --muted: #475569;
+      --border: #E2E8F0;
+      --card-bg: #F8FAFC;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Noto Sans Ethiopic', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background-color: #F1F5F9;
+      color: var(--dark);
+      line-height: 1.6;
+      padding: 24px;
+    }
+    .container {
+      max-width: 860px;
+      margin: 0 auto;
+      background: #FFFFFF;
+      border-radius: 16px;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.06);
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .header {
+      background: linear-gradient(135deg, #1B4D3E 0%, #113328 100%);
+      color: #FFFFFF;
+      padding: 36px 32px;
+      text-align: center;
+      position: relative;
+      border-bottom: 5px solid var(--gold);
+    }
+    .header h1 {
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      margin-bottom: 8px;
+    }
+    .header p {
+      font-size: 15px;
+      color: #E2E8F0;
+      margin-bottom: 6px;
+    }
+    .header .subtitle {
+      display: inline-block;
+      font-size: 12px;
+      color: var(--gold);
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+    .actions-bar {
+      background: #F8FAFC;
+      border-bottom: 1px solid var(--border);
+      padding: 14px 32px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--primary);
+      color: white;
+      border: none;
+      padding: 10px 20px;
+      font-size: 14px;
+      font-weight: 600;
+      border-radius: 8px;
+      cursor: pointer;
+      font-family: inherit;
+      transition: background 0.2s;
+    }
+    .btn:hover { background: #143a2f; }
+    .content { padding: 36px 32px; }
+    h2 {
+      font-size: 20px;
+      color: var(--primary);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-top: 32px;
+      margin-bottom: 16px;
+      padding-bottom: 8px;
+      border-bottom: 2px solid var(--primary-light);
+    }
+    h2:first-of-type { margin-top: 0; }
+    .badge {
+      background: var(--primary);
+      color: white;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--primary);
+      border-radius: 10px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+    }
+    .card h3 {
+      font-size: 15px;
+      color: var(--primary);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .card ul {
+      list-style-type: none;
+      padding-left: 0;
+    }
+    .card li {
+      font-size: 13.5px;
+      color: var(--dark);
+      margin-bottom: 6px;
+      display: flex;
+      gap: 8px;
+    }
+    .card li::before {
+      content: "•";
+      color: var(--primary);
+      font-weight: bold;
+    }
+    .alert-box {
+      background: #FEF2F2;
+      border: 1px solid #F87171;
+      border-radius: 10px;
+      padding: 16px 20px;
+      margin: 20px 0;
+    }
+    .alert-box h4 {
+      color: #991B1B;
+      font-size: 14px;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .alert-box p {
+      color: #7F1D1D;
+      font-size: 13px;
+    }
+    .table-container {
+      overflow-x: auto;
+      margin: 20px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+    th, td {
+      padding: 12px 14px;
+      text-align: left;
+      border: 1px solid var(--border);
+    }
+    th {
+      background: var(--primary);
+      color: white;
+      font-weight: 600;
+    }
+    tr:nth-child(even) { background: #F8FAFC; }
+    .footer {
+      background: #F8FAFC;
+      border-top: 1px solid var(--border);
+      padding: 24px;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    @media print {
+      body { background: white; padding: 0; font-size: 12pt; }
+      .container { box-shadow: none; border: none; max-width: 100%; }
+      .actions-bar { display: none; }
+      .card { break-inside: avoid; }
+      h2 { break-after: avoid; }
+    }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <div class="header">
+    <h1>ጋህዋ ካፌ እና ሬስቶራንት</h1>
+    <p>የዘመናዊ ካፌና ሬስቶራንት ማኔጅመንት መተግበሪያ የተሟላ የተጠቃሚ መመሪያ</p>
+    <div class="subtitle">Gahwa Cafe POS, Kitchen Display & Inventory Control System</div>
+  </div>
+
+  <div class="actions-bar">
+    <span style="font-size: 13px; color: var(--muted); font-weight: 600;">ለደንበኛዎ ለማጋራት ወይም ለማተም፦</span>
+    <button class="btn" onclick="window.print()">
+      🖨️ ይህንን መመሪያ አትም / በ-PDF አስቀምጥ (Print or Save as PDF)
+    </button>
+  </div>
+
+  <div class="content">
+    <h2><span class="badge">1</span> የመተግበሪያው አጠቃላይ መግቢያ</h2>
+    <p style="font-size: 14px; margin-bottom: 16px; color: var(--dark);">
+      ይህ መተግበሪያ የጋህዋ ካፌን አጠቃላይ የትዕዛዝ፣ የኩሽና፣ የጥሬ ዕቃ እና የገንዘብ አያያዝ እንቅስቃሴዎችን በዘመናዊና ፈጣን መንገድ ለማስተዳደር የተሰራ ነው። 
+      መተግበሪያው <strong>ያለ ምንም የኢንተርኔት ግንኙነት (100% Offline)</strong> በካፌው ዋይፋይ ራውተር ብቻ ሁሉንም ስልኮችና ታብሌቶች በቅጽበት ያገናኛል።
+    </p>
+
+    <div class="table-container">
+      <table>
+        <thead>
+          <tr>
+            <th>ክፍል / Station</th>
+            <th>የሚመከር መሳሪያ</th>
+            <th>ዋና ኃላፊነት</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>ገንዘብ ተቀባይ (Cashier - Host)</strong></td>
+            <td>10"–12" ታብሌት በካውንተር ላይ</td>
+            <td>ዋና የዳታ ማዕከል፤ ሂሳብ መቀበል (ካሽ/ቴሌብር/ሲቢኢ ብር)፣ ደረሰኝ ማተም፣ አስተናጋጆችን ማጣራት።</td>
+          </tr>
+          <tr>
+            <td><strong>አስተናጋጆች (Waiters)</strong></td>
+            <td>የአንድሮይድ ስማርት ፎኖች</td>
+            <td>ከደንበኛው ጠረጴዛ ላይ ትዕዛዝ መውሰድ፤ የጥሬ ዕቃ ሁኔታ ማየት፤ ትዕዛዝ ወደ ኩሽና መላክ።</td>
+          </tr>
+          <tr>
+            <td><strong>ኩሽና / ባሪስታ (Chef Station)</strong></td>
+            <td>10" ታብሌት በግድግዳ ላይ</td>
+            <td>ትዕዛዞችን በድምጽ መቀበል፤ "በመዘጋጀት ላይ" እና "ተጠናቋል" ብሎ ምልክት ማድረግ።</td>
+          </tr>
+          <tr>
+            <td><strong>ስራ አስኪያጅ (Manager)</strong></td>
+            <td>የስራ አስኪያጁ ስልክ/ታብሌት</td>
+            <td>የምግብ ዋጋ ማስተካከል፤ ጥሬ ዕቃ መመዝገብ (Restock)፤ የተጣራ የቀን ትርፍና ወጪን መቆጣጠር።</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2><span class="badge">2</span> ያለ ኢንተርኔት በዋይፋይ (Local Wi-Fi) የማገናኘት አሰራር</h2>
+    <div class="card">
+      <h3>📡 ደረጃ 1: ራውተር ማዘጋጀት</h3>
+      <ul>
+        <li>የካፌውን ዋይፋይ ራውተር ያብሩ (ኢንተርኔት ባይኖረውም ዋይፋዩ ይሰራል።)</li>
+        <li>ሁሉንም ስልኮችና ታብሌቶች ከአንድ የካፌው ዋይፋይ ጋር ያገናኙ።</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>🌐 ደረጃ 2: የገንዘብ ተቀባዩን ታብሌት "Host" ማድረግ</h3>
+      <ul>
+        <li>በገንዘብ ተቀባዩ ታብሌት ላይ የዋይፋይ ምልክቱን (Wi-Fi Sync) ይንኩ።</li>
+        <li><strong>"Host"</strong> የሚለውን ይምረጡና <strong>"Start Host"</strong> የሚለውን ይጫኑ።</li>
+        <li>በስክሪኑ ላይ የ-IP አድራሻ ይታያል (ለምሳሌ፦ <code>192.168.1.50</code>)።</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>📱 ደረጃ 3: የአስተናጋጆችንና የኩሽናውን መሳሪያ ማገናኘት</h3>
+      <ul>
+        <li>በአስተናጋጅ ስልክ ላይ የዋይፋይ ምልክቱን ይክፈቱ ➔ <strong>"Client"</strong> ይምረጡ።</li>
+        <li><strong>"Auto-Discover"</strong> የሚለውን ሲጫኑ ዋናውን ማዕከል በራሱ አግኝቶ ይገናኛል።</li>
+        <li>አረንጓዴ መብራት ሲበራ ግንኙነቱ ተሳክቷል፤ ትዕዛዞች በሰከንድ ውስጥ መተላለፍ ይጀምራሉ።</li>
+      </ul>
+    </div>
+
+    <div class="alert-box">
+      <h4>⚠️ ወሳኝ ማሳሰቢያ ለኔትወርክ ጥንካሬ</h4>
+      <p>የገንዘብ ተቀባዩ ዋና ታብሌት በስራ ሰዓት ሁልጊዜ በቻርጀር ላይ እንዲሆን ያድርጉ። የዋናው ታብሌት ስክሪን ቢዘጋ እንኳ ሲስተሙ በጀርባ (Background) መስራቱን ይቀጥላል።</p>
+    </div>
+
+    <h2><span class="badge">3</span> የእለት ተእለት የስራ ሂደት (Daily Workflow)</h2>
+    <div class="card">
+      <h3>1️⃣ ደረጃ 1: ትዕዛዝ መውሰድ - In ወይም Out መምረጥ (Waiter Portal)</h3>
+      <ul>
+        <li>አስተናጋጁ የጠረጴዛ ቁጥር ሳይመርጥ በቀጥታ <strong>"🍴 In (እዚህ የሚበላ)"</strong> ወይም <strong>"🛍️ Out (ይዞ የሚወጣ)"</strong> የሚለውን ይመርጣል።</li>
+        <li>ደንበኛው ይዞ የሚወጣ (Out) ሆኖ <strong>መያዣ/ፓኬጅ የሚያስፈልገው ከሆነ ብቻ</strong> "የመያዣ/ፓኬጅ ክፍያ (+10 ብር)" ምልክት ይደረጋል፤ ፓኬጅ ካላስፈለገው ተጨማሪ 10 ብር አይታከልም።</li>
+        <li>ደንበኛው ያዘዘውን ምግብና መጠጥ ይመርጣል፤ ከቅርጫት ለማውጣት ወደ ግራ ማንሸራተት (Swipe Left) ይችላል።</li>
+        <li><strong>"ትዕዛዝ ላክ (Submit Order)"</strong> ሲባል ትዕዛዙ በሰከንድ ውስጥ ወደ ኩሽና ይተላለፋል።</li>
+        <li>የጥሬ ዕቃ እጥረት ካለ ሲስተሙ "ይህ ምግብ አልቋል" በማለት አስተናጋጁ እንዳያዝ ወዲያውኑ ያግደዋል።</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>2️⃣ ደረጃ 2: በኩሽና ማዘጋጀት (Kitchen / Chef Station)</h3>
+      <ul>
+        <li>አዲስ ትዕዛዝ ሲመጣ የኩሽናው ታብሌት የጥሪ ድምጽ ያሰማል፤ ካርዱም በደማቅ ቢጫ ይበራል።</li>
+        <li>ሼፉ/ባሪስታው ማዘጋጀት ሲጀምር <strong>"በመዘጋጀት ላይ (Preparing)"</strong> ይለዋል።</li>
+        <li>ተሰርቶ ሲያልቅ <strong>"ተጠናቋል (Ready)"</strong> ይለዋል፤ አስተናጋጁ ተቀብሎ ለደንበኛው ያደርሳል።</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>3️⃣ ደረጃ 3: ክፍያ መቀበልና ደረሰኝ መስጠት (Cashier Portal)</h3>
+      <ul>
+        <li>ደንበኛው ሲጨርስ ገንዘብ ተቀባዩ ጠረጴዛ ቁጥር 4ን ይከፍታል።</li>
+        <li>የክፍያ አማራጭ ይመርጣል፦ በጥሬ ገንዘብ (Cash)፣ በቴሌብር (Telebirr) ወይም በሲቢኢ ብር (CBE Birr)።</li>
+        <li>ደንበኛው ቅናሽ ካለው Discount ያስገባል።</li>
+        <li>ክፍያው ሲጠናቀቅ ጠረጴዛው ነፃ (Available) ይሆናል፤ ደረሰኝ ይሰጣል።</li>
+      </ul>
+    </div>
+
+    <h2><span class="badge">4</span> የጥሬ ዕቃ እና የትርፍ ቁጥጥር (Inventory & Recipes)</h2>
+    <div class="card">
+      <h3>📦 1. የጥሬ ዕቃ መዝገብ (Raw Inventory Table)</h3>
+      <ul>
+        <li>በስራ አስኪያጅ ክፍል ውስጥ ቡና (በኪግ)፣ ወተት (በሊትር)፣ ስኳር፣ ዱቄት ወዘተ ይመዘገባሉ።</li>
+        <li>የእያንዳንዱ ጥሬ ዕቃ መግዣ ዋጋና አነስተኛ የክምችት መጠን (Threshold) ይሞላል።</li>
+        <li>አዲስ ዕቃ ሲገዛ <strong>"Restock"</strong> የሚለውን በመንካት የተገዛውን ብዛት መጨመር ይቻላል።</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>⚙️ 2. የምግብ አሰራር ማስተሳሰር (Recipe Matrix)</h3>
+      <ul>
+        <li>ምግቦች ከጥሬ ዕቃ ጋር ይያያዛሉ (ለምሳሌ፦ 1 ማኪያቶ = 18 ግራም ቡና + 150ml ወተት)።</li>
+        <li>አስተናጋጁ 1 ማኪያቶ ሲሸጥ ሲስተሙ 18 ግራም ቡና እና 150ml ወተት ከስቶክ በራሱ ይቀንሳል።</li>
+        <li>የትዕዛዙን ትክክለኛ ወጪ (COGS) እና የተጣራ ትርፍ (Net Profit) በቅጽበት ያሰላል።</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>🚨 3. የጥሬ ዕቃ እጥረት ፈጣን ማንቂያ (Low Stock Real-time Alert)</h3>
+      <ul>
+        <li>የቱንም ያህል ጥሬ ዕቃ ሲያልቅ በስራ አስኪያጁና በጥሬ ዕቃ ስክሪን ላይ ቀይ ማስጠንቀቂያ ይበራል።</li>
+        <li>ያለቀው ምግብ በስህተት እንዳይታዘዝ አስተናጋጁን አስቀድሞ ያግደዋል።</li>
+      </ul>
+    </div>
+
+    <h2><span class="badge">5</span> የስራ ቀን ማጠቃለያ እና ሂሳብ ማጣሪያ</h2>
+    <div class="card">
+      <h3>⚖️ የአስተናጋጆች ሂሳብ ማጣሪያ (Waiter Reconciliation)</h3>
+      <ul>
+        <li>በእለቱ መጨረሻ እያንዳንዱ አስተናጋጅ ምን ያህል ትዕዛዝ እንደሸጠ በዝርዝር ይታያል።</li>
+        <li>አስተናጋጁ በእጁ የሰበሰበውን ጥሬ ገንዘብ ለገንዘብ ተቀባዩ ያስረክባል፤ ልዩነት ካለ ሲስተሙ ወዲያውኑ ያጋልጣል።</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>📈 የቀን ገቢ እና የተጣራ ትርፍ ዳሽቦርድ (Revenue Analytics)</h3>
+      <ul>
+        <li>ጠቅላላ ገቢ (Gross Revenue)፣ የጥሬ ዕቃ ወጪ (Total COGS) እና የተጣራ ትርፍ (Net Profit)።</li>
+        <li>በካፌው ውስጥ በከፍተኛ ደረጃ የተሸጡ ተወዳጅ ምግቦችና መጠጦች ዝርዝር።</li>
+      </ul>
+    </div>
+
+    <h2><span class="badge">6</span> ለካፌው ባለቤት የሚሰጡ ወሳኝ ምክሮች</h2>
+    <div class="card">
+      <h3>💡 1. የኔትወርክ ጥንቃቄ</h3>
+      <p style="font-size: 13.5px;">የካፌው ዋይፋይ ለደንበኞች ክፍት እንዳይሆን የይለፍ ቃል (Password) ያድርጉበት፤ ለስርዓቱ መሳሪያዎች ብቻ ይዋል ።</p>
+    </div>
+    <div class="card">
+      <h3>📋 2. የስቶክ ቁጥጥር ዲሲፕሊን</h3>
+      <p style="font-size: 13.5px;">አዲስ ጥሬ ዕቃ በጅምላ ሲገዛ ወዲያውኑ በስራ አስኪያጁ ክፍል ውስጥ "Restock" ተደርጎ ይመዝገብ፤ በሳምንት አንድ ጊዜ በእጅ የሚቆጠረውን አካላዊ ስቶክ በሲስተሙ ካለው ጋር ያመሳክሩ።</p>
+    </div>
+    <div class="card">
+      <h3>👥 3. የሰራተኞች ስልጠና</h3>
+      <p style="font-size: 13.5px;">ለአስተናጋጆች የጠረጴዛ ቁጥር አመርራረጥና የትዕዛዝ መላክ ሂደትን ለ 10 ደቂቃ ያሰልጥኑ፤ ገንዘብ ተቀባዩ ደንበኛ ከመሄዱ በፊት ክፍያውን በሲስተሙ ማጠናቀቁን ያረጋግጡ።</p>
+    </div>
+  </div>
+
+  <div class="footer">
+    <p><strong>ጋህዋ ካፌ (Gahwa Cafe)</strong> - የካፌ እና ሬስቶራንት ማኔጅመንት መተግበሪያ</p>
+    <p style="margin-top: 4px;">ይህ ሰነድ የተዘጋጀው ለካፌው ስራ አስኪያጅ፣ ገንዘብ ተቀባይ፣ ኩሽና እና አስተናጋጆች ስልጠናና ኦፕሬሽን ነው።</p>
+  </div>
+</div>
+
+</body>
+</html>

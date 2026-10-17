@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Steam swirls rising from top -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#EAD7C3"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M46,26 C44,22 47,19 45,16" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F5EFEB"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:pathData="M51,25 C49,20 53,17 51,13" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#EAD7C3"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:pathData="M56,26 C58,22 55,19 57,16" />
+
+    <!-- Jebena Handle -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#C58A4B"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M53,38 C68,40 70,58 60,67" />
+
+    <!-- Jebena Spout -->
+    <path
+        android:fillColor="#C58A4B"
+        android:pathData="M38,58 C33,52 30,46 27,42 C26,43 25,45 26,46 C29,51 33,59 36,63 Z" />
+
+    <!-- Jebena Pot Base Ring -->
+    <path
+        android:fillColor="#8C5325"
+        android:pathData="M40,74 C40,74 44,77 50,77 C56,77 60,74 60,74 L58,76 C55,78 45,78 42,76 Z" />
+
+    <!-- Jebena Main Spherical Body -->
+    <path
+        android:fillColor="#D4A373"
+        android:pathData="M50,44 C40,44 34,51 34,60 C34,69 41,75 50,75 C59,75 66,69 66,60 C66,51 60,44 50,44 Z" />
+
+    <!-- Body Shading / Contour -->
+    <path
+        android:fillColor="#B87D40"
+        android:pathData="M50,44 C57,44 66,51 66,60 C66,69 59,75 50,75 C53,72 56,66 56,60 C56,53 53,47 50,44 Z" />
+
+    <!-- Decorative Ethiopian / Arabic Geometric Band on Body -->
+    <path
+        android:fillColor="#F4E8DB"
+        android:pathData="M37,59 L43,56 L47,60 L53,56 L57,60 L63,57 L63,60 L57,63 L53,59 L47,63 L43,59 L37,62 Z" />
+
+    <!-- Jebena Neck -->
+    <path
+        android:fillColor="#D4A373"
+        android:pathData="M46,31 L54,31 L53,45 L47,45 Z" />
+
+    <!-- Neck Shadow -->
+    <path
+        android:fillColor="#B87D40"
+        android:pathData="M50,31 L54,31 L53,45 L50,45 Z" />
+
+    <!-- Jebena Flared Funnel Rim (Top opening) -->
+    <path
+        android:fillColor="#F4E8DB"
+        android:pathData="M43,28 C43,26.5 46,25.5 50,25.5 C54,25.5 57,26.5 57,28 C57,29.5 54,30.5 50,30.5 C46,30.5 43,29.5 43,28 Z" />
+    <path
+        android:fillColor="#4A2E1B"
+        android:pathData="M45,28 C45,27.2 47.2,26.5 50,26.5 C52.8,26.5 55,27.2 55,28 C55,28.8 52.8,29.5 50,29.5 C47.2,29.5 45,28.8 45,28 Z" />
+
+    <!-- Traditional Cini Coffee Cup (beside Jebena) -->
+    <path
+        android:fillColor="#F4E8DB"
+        android:pathData="M66,68 L68,77 C68,78 77,78 77,77 L79,68 Z" />
+    <path
+        android:fillColor="#4A2E1B"
+        android:pathData="M66.5,68.5 C66.5,67.5 69,66.8 72.5,66.8 C76,66.8 78.5,67.5 78.5,68.5 C78.5,69.5 76,70.2 72.5,70.2 C69,70.2 66.5,69.5 66.5,68.5 Z" />
+    <path
+        android:fillColor="#C58A4B"
+        android:pathData="M68,68.5 C68,67.8 70,67.3 72.5,67.3 C75,67.3 77,67.8 77,68.5 C77,69.2 75,69.7 72.5,69.7 C70,69.7 68,69.2 68,68.5 Z" />
+
+    <!-- Cup Rim Accent -->
+    <path
+        android:fillColor="#C58A4B"
+        android:pathData="M68,72 L77,72 L76.5,73.2 L68.5,73.2 Z" />
+
+</vector>

@@ -1,0 +1,100 @@
+name: Publish Debug APK Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'apk-distribution/app-debug.apk'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-release:
+    name: Publish APK Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Validate APK and Checksum
+        run: |
+          set -euo pipefail
+
+          APK_PATH="apk-distribution/app-debug.apk"
+          CHECKSUM_PATH="apk-distribution/app-debug.apk.sha256"
+
+          echo "Checking APK existence and non-empty status..."
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::APK file not found at $APK_PATH"
+            exit 1
+          fi
+
+          if [ ! -s "$APK_PATH" ]; then
+            echo "::error::APK file is empty at $APK_PATH"
+            exit 1
+          fi
+
+          echo "Checking checksum file existence..."
+          if [ ! -f "$CHECKSUM_PATH" ]; then
+            echo "::error::Checksum file not found at $CHECKSUM_PATH"
+            exit 1
+          fi
+
+          echo "Verifying SHA-256 checksum..."
+          (cd apk-distribution && sha256sum -c app-debug.apk.sha256)
+
+          echo "Verifying ZIP archive structure..."
+          unzip -tq "$APK_PATH"
+
+          echo "APK validation passed successfully."
+
+      - name: Create GitHub Release and Upload APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          TAG="debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}"
+          APK_PATH="apk-distribution/app-debug.apk"
+          CHECKSUM=$(sha256sum "$APK_PATH" | awk '{print $1}')
+          APK_SIZE_BYTES=$(stat -c "%s" "$APK_PATH")
+          APK_SIZE_HUMAN=$(numfmt --to=iec-i --suffix=B "$APK_SIZE_BYTES" 2>/dev/null || ls -lh "$APK_PATH" | awk '{print $5}')
+          RELEASE_TITLE="Debug APK Release ($TAG)"
+          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/latest/download/app-debug.apk"
+          RELEASE_PAGE="https://github.com/${{ github.repository }}/releases/tag/${TAG}"
+
+          echo "Creating GitHub Release with tag: $TAG"
+          gh release create "$TAG" "$APK_PATH" \
+            --title "$RELEASE_TITLE" \
+            --notes "### Android Debug APK Release
+
+- **Application ID:** com.aistudio.gahwacafe.rkqmve
+- **Release Tag:** \`$TAG\`
+- **Asset:** \`app-debug.apk\`
+- **File Size:** $APK_SIZE_HUMAN ($APK_SIZE_BYTES bytes)
+- **SHA-256 Checksum:** \`$CHECKSUM\`
+- **Permanent Direct Download:** [Download app-debug.apk]($DOWNLOAD_URL)
+
+*Compiled natively inside Google AI Studio. Published automatically via GitHub Actions.*" \
+            --latest
+
+          echo "Writing Job Summary..."
+          cat <<EOF >> "$GITHUB_STEP_SUMMARY"
+          ## Android APK Release Published Successfully
+
+          | Attribute | Value |
+          |---|---|
+          | **Release Tag** | \`$TAG\` |
+          | **Asset Filename** | \`app-debug.apk\` |
+          | **APK Size** | $APK_SIZE_HUMAN ($APK_SIZE_BYTES bytes) |
+          | **SHA-256 Checksum** | \`$CHECKSUM\` |
+          | **Release Page** | [View Release]($RELEASE_PAGE) |
+          | **Direct Latest APK Download** | [Direct Download Link]($DOWNLOAD_URL) |
+
+          ### Direct Download URL:
+          \`$DOWNLOAD_URL\`
+          EOF

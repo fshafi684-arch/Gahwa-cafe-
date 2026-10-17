@@ -1,0 +1,7 @@
+{
+  "name": "ጋህዋ ካፌ",
+  "description": "የጋህዋ ካፌ (Gahwa Cafe) ዘመናዊ መስተንግዶ፣ የአስተናጋጆች ትዕዛዝ መቀበያ፣ የማብሰያ ክፍል ወረፋ እና የስራ አስኪያጅ ማስተዳደሪያ ስርዓት።",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+

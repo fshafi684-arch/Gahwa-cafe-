@@ -1,0 +1,358 @@
+package com.example.model
+
+enum class Portal {
+  HOME,
+  MANAGER,
+  WAITER,
+  CHEF,
+  CASHIER,
+  REVENUE_DASHBOARD
+}
+
+enum class CashierTab(val title: String, val amharic: String) {
+  PENDING("Pending", "ትዕዛዝ ማረጋገጫ (ወደ ኩሽና)"),
+  VERIFIED("Verified", "የተረጋገጡ (ወደ ኩሽና የተላኩ)")
+}
+
+data class CashierProfile(
+  val id: String,
+  val name: String,
+  val role: String = "Cashier (ካሼር)"
+)
+
+data class BankDepositRecord(
+  val id: String,
+  val timestamp: Long = System.currentTimeMillis(),
+  val amount: Double,
+  val bankName: String, // e.g. "CBE (የኢትዮጵያ ንግድ ባንክ)", "Telebirr (ቴሌብር)", "Awash Bank (አዋሽ ባንክ)"
+  val accountNumber: String,
+  val referenceNumber: String,
+  val cashierName: String,
+  val note: String? = null
+)
+
+enum class ManagerTab(val title: String) {
+  DAILY_REPORT("የዕለት ሪፖርት"),
+  LIVE_QUEUE("የቀጥታ ትዕዛዞች"),
+  MENU("የምግብ ዝርዝር"),
+  STOCK_PROFIT("ክምችት & ትርፍ"),
+  MONTHLY_GRAPH("የገቢ ዳሽቦርድ"),
+  SECURITY("የይለፍ ቃል / ሴኪዩሪቲ")
+}
+
+enum class OrderStatus(val label: String) {
+  PREPARING("በመዘጋጀት ላይ"),
+  READY("ዝግጁ ሆኗል"),
+  SERVED("ተስተናግዷል")
+}
+
+enum class PaymentStatus(val label: String, val amharic: String) {
+  PENDING("Pending", "ክፍያ ይጠበቃል"),
+  PAID("Paid", "ክፍያ ተፈጽሟል")
+}
+
+enum class PaymentMethod(val code: String, val amharic: String, val brandLabel: String) {
+  CASH("CASH", "ጥሬ ገንዘብ", "Cash"),
+  TELEBIRR("TELEBIRR", "ቴሌብር", "Telebirr"),
+  CBE_BIRR("CBE_BIRR", "ሲቢኢ ብር (CBE)", "CBE Birr")
+}
+
+enum class TableCleanliness(val label: String, val amharic: String) {
+  CLEAN("Clean", "ጽዱ / ዝግጁ"),
+  NEEDS_CLEANING("Needs Cleaning", "ጽዳት ይፈልጋል")
+}
+
+data class OrderItem(
+  val menuItemId: String,
+  val name: String,
+  val quantity: Int,
+  val unitPrice: Double,
+  val unitCost: Double = 0.0,
+  val isPackaged: Boolean = false,
+  val packagedQuantity: Int = 0
+) {
+  val totalPrice: Double get() = quantity * unitPrice
+  val totalCost: Double get() = quantity * unitCost
+  val profit: Double get() = totalPrice - totalCost
+}
+
+data class CafeOrder(
+  val id: String,
+  val orderNumber: Int,
+  val tableNumber: Int,
+  val tableLocation: String,
+  val waiterName: String,
+  val timeAgo: String,
+  val items: List<OrderItem>,
+  val status: OrderStatus,
+  val timestamp: Long = System.currentTimeMillis(),
+  val isTakeaway: Boolean = false,
+  val takeawayFee: Double = 0.0,
+  val paymentStatus: PaymentStatus = PaymentStatus.PENDING,
+  val paymentMethod: PaymentMethod? = null,
+  val amountTendered: Double? = null,
+  val changeGiven: Double? = null,
+  val transactionRef: String? = null,
+  val paidAt: Long? = null,
+  val cashierVerified: Boolean = false,
+  val cashierVerifiedBy: String? = null,
+  val cashierVerifiedAt: Long? = null,
+  val cashierVerificationMethod: PaymentMethod? = null,
+  val cashierNote: String? = null,
+  val bankTransferRef: String? = null,
+  val isSyncedToCloud: Boolean = false,
+  val syncPending: Boolean = false,
+  val totalSalePrice: Double = 0.0,
+  val cogs: Double = 0.0,
+  val netProfit: Double = 0.0
+) {
+  val subtotal: Double get() = items.sumOf { it.totalPrice }
+  val total: Double get() = if (totalSalePrice > 0.0) totalSalePrice else subtotal + (if (isTakeaway) takeawayFee else 0.0)
+  val totalCost: Double get() = if (cogs > 0.0) cogs else items.sumOf { it.totalCost }
+  val grossProfit: Double get() = if (netProfit != 0.0) netProfit else (total - totalCost).coerceAtLeast(0.0)
+  val profitMarginPercent: Double get() = if (total > 0) (grossProfit / total) * 100.0 else 0.0
+}
+
+data class InventoryItem(
+  val itemName: String,
+  val currentStock: Double,
+  val unitCost: Double,
+  val lowStockThreshold: Double,
+  val unit: String = "units"
+) {
+  val isLowStock: Boolean get() = currentStock <= lowStockThreshold && currentStock > 0.0
+  val isOutOfStock: Boolean get() = currentStock <= 0.0
+  val totalValuation: Double get() = currentStock * unitCost
+}
+
+data class RecipeItem(
+  val menuItemId: String,
+  val inventoryItemName: String,
+  val quantityNeeded: Double
+)
+
+data class LowStockAlert(
+  val id: String = java.util.UUID.randomUUID().toString(),
+  val itemName: String,
+  val currentStock: Double,
+  val threshold: Double,
+  val unit: String = "units",
+  val timestamp: Long = System.currentTimeMillis()
+)
+
+sealed class OrderPlacementResult {
+  data class Success(
+    val order: CafeOrder,
+    val lowStockAlerts: List<LowStockAlert> = emptyList()
+  ) : OrderPlacementResult()
+
+  data class InsufficientStock(
+    val itemName: String,
+    val required: Double,
+    val available: Double,
+    val message: String
+  ) : OrderPlacementResult()
+
+  data class Error(val message: String) : OrderPlacementResult()
+}
+
+data class MenuItem(
+  val id: String,
+  val name: String,
+  val category: String,
+  val price: Double,
+  val description: String,
+  val isAvailable: Boolean = true,
+  val imageRes: String = "",
+  val costPrice: Double = price * 0.45,
+  val stockQuantity: Int = 50,
+  val trackStock: Boolean = true,
+  val lowStockThreshold: Int = 10
+) {
+  val unitProfit: Double get() = (price - costPrice).coerceAtLeast(0.0)
+  val profitMarginPercent: Double get() = if (price > 0) ((price - costPrice) / price) * 100.0 else 0.0
+  val isLowStock: Boolean get() = trackStock && stockQuantity <= lowStockThreshold && stockQuantity > 0
+  val isOutOfStock: Boolean get() = trackStock && stockQuantity <= 0
+  val totalInventoryCostValue: Double get() = stockQuantity * costPrice
+  val potentialRevenue: Double get() = stockQuantity * price
+  val potentialProfit: Double get() = stockQuantity * unitProfit
+}
+
+data class ProfitSummary(
+  val totalRevenue: Double,
+  val totalCostOfGoodsSold: Double,
+  val grossProfit: Double,
+  val profitMarginPercent: Double,
+  val totalOrdersCount: Int,
+  val totalItemsSold: Int,
+  val totalInventoryValue: Double,
+  val potentialInventoryRevenue: Double,
+  val potentialInventoryProfit: Double,
+  val lowStockCount: Int,
+  val outOfStockCount: Int
+)
+
+data class MenuItemStockProfit(
+  val item: MenuItem,
+  val quantitySold: Int,
+  val revenueGenerated: Double,
+  val costOfGoodsSold: Double,
+  val realizedProfit: Double,
+  val profitMarginPercent: Double
+)
+
+data class WaiterProfile(
+  val id: String,
+  val name: String,
+  val initial: String,
+  val section: String = "ውስጥ", // "ውስጥ" (Main room) or "ውጪ" (Open Space)
+  val pin: String = "1111",
+  val ordersServedToday: Int = 0,
+  val revenueGenerated: Double = 0.0,
+  val isStarOfTheDay: Boolean = false,
+  val starAwardedAt: Long? = null,
+  val isRecognized: Boolean = false,
+  val recognizedAt: Long? = null,
+  val recognitionNote: String? = null
+) {
+  fun formattedStarTime(): String {
+    val t = starAwardedAt ?: return ""
+    val sdf = java.text.SimpleDateFormat("hh:mm a, MMM dd", java.util.Locale.getDefault())
+    return sdf.format(java.util.Date(t))
+  }
+
+  fun formattedRecognizedTime(): String {
+    val t = recognizedAt ?: return ""
+    val sdf = java.text.SimpleDateFormat("hh:mm a, MMM dd", java.util.Locale.getDefault())
+    return sdf.format(java.util.Date(t))
+  }
+}
+
+data class CafeTable(
+  val id: String,
+  val number: Int,
+  val room: String, // "Main room" or "Open Space"
+  val isOccupied: Boolean = false,
+  val cleanliness: TableCleanliness = TableCleanliness.CLEAN,
+  val assignedWaiter: String? = null,
+  val activeOrderId: String? = null
+)
+
+data class HistoricalServedSection(
+  val tableTitle: String,
+  val amount: Double,
+  val itemsSummary: List<String>
+)
+
+data class WaiterReportEntry(
+  val waiter: WaiterProfile,
+  val servedSections: List<HistoricalServedSection>
+)
+
+data class WaiterShiftReconciliation(
+  val waiterId: String,
+  val waiterName: String,
+  val dateLabel: String,
+  val totalOrders: Int,
+  val totalRevenue: Double,
+  val cashOrdersCount: Int,
+  val cashRevenue: Double,
+  val telebirrOrdersCount: Int,
+  val telebirrRevenue: Double,
+  val cbeOrdersCount: Int,
+  val cbeRevenue: Double,
+  val takeawayFees: Double,
+  val unpaidOrdersCount: Int,
+  val unpaidRevenue: Double,
+  val countedCash: Double = 0.0,
+  val discrepancy: Double = 0.0,
+  val isSubmitted: Boolean = false,
+  val submittedTimestamp: Long? = null,
+  val note: String = ""
+)
+
+const val CURRENCY_CODE = "ETB"
+fun formatPrice(amount: Double): String = "${amount.toInt()} ብር"
+
+fun getRoomAmharic(room: String): String = when (room) {
+  "Main room", "ውስጥ" -> "ውስጥ (ዋና አዳራሽ)"
+  "Open Space", "ውጪ" -> "ውጪ (ክፍት ቦታ)"
+  else -> room
+}
+
+/**
+ * Takeaway packaging fee per drink in Ethiopian Birr (ETB).
+ * Each takeaway drink (coffee, tea, juice, soft drink) is charged 10 Birr.
+ */
+const val TAKEAWAY_DRINK_FEE_RATE: Double = 10.0
+
+/**
+ * Identifies whether a menu item or order item is a drink.
+ */
+fun isDrinkItem(menuItemId: String, name: String, category: String? = null): Boolean {
+  val cat = category?.lowercase() ?: ""
+  if (cat.contains("መጠጥ") || cat.contains("ጁስ") || cat.contains("drink") ||
+      cat.contains("beverage") || cat.contains("coffee") || cat.contains("tea") || cat.contains("juice")) {
+    return true
+  }
+
+  // Catalog item IDs in Gahwa Cafe:
+  // m1..m10: Hot drinks (ቡና፣ ማኪያቶ፣ ሻይ፣ ወተት፣ ቀሽር፣ ለውዝ...)
+  // m59..m71: Fresh juices and soft drinks (አቮካዶ፣ ማንጎ፣ ስፕሪስ፣ ውሃ፣ ለስላሳ...)
+  val idNum = menuItemId.removePrefix("m").toIntOrNull()
+  if (idNum != null && ((idNum in 1..10) || (idNum in 59..71))) {
+    return true
+  }
+
+  val n = name.lowercase()
+  return n.contains("coffee") || n.contains("buna") || n.contains("ቡና") ||
+      n.contains("tea") || n.contains("shai") || n.contains("ሻይ") ||
+      n.contains("macchiato") || n.contains("ማኪያቶ") ||
+      n.contains("milk") || n.contains("ወተት") ||
+      n.contains("kashir") || n.contains("ቀሽር") ||
+      n.contains("pent") || n.contains("ለውዝ") ||
+      n.contains("juice") || n.contains("ጁስ") ||
+      n.contains("water") || n.contains("ውሃ") ||
+      n.contains("drink") || n.contains("መጠጥ") ||
+      n.contains("ለስላሳ") || n.contains("sprice") ||
+      n.contains("ስፕሪስ") || n.contains("እስፐርስ") || n.contains("አስፐሪስ") ||
+      n.contains("telba") || n.contains("ተልባ") ||
+      n.contains("punch") || n.contains("ፑንች") ||
+      n.contains("mango") || n.contains("ማንጎ") ||
+      n.contains("avocado") || n.contains("አቮካዶ") ||
+      n.contains("habhab") || n.contains("ሀብሀብ") ||
+      n.contains("pineapple") || n.contains("አናናስ")
+}
+
+fun isDrinkItem(item: MenuItem): Boolean {
+  return isDrinkItem(item.id, item.name, item.category)
+}
+
+fun isDrinkItem(item: OrderItem, category: String? = null): Boolean {
+  return isDrinkItem(item.menuItemId, item.name, category)
+}
+
+/**
+ * Counts how many total drinks are in the item list.
+ */
+fun calculateTakeawayDrinkCount(items: List<OrderItem>, menuCatalog: List<MenuItem>? = null): Int {
+  val menuMap = menuCatalog?.associateBy { it.id } ?: emptyMap()
+  return items.sumOf { orderItem ->
+    val menuItem = menuMap[orderItem.menuItemId]
+    val isDrink = if (menuItem != null) {
+      isDrinkItem(menuItem)
+    } else {
+      isDrinkItem(orderItem)
+    }
+    if (isDrink) orderItem.quantity else 0
+  }
+}
+
+/**
+ * Calculates takeaway fee: 10 Birr for each takeaway drink.
+ */
+fun calculateTakeawayFee(items: List<OrderItem>, menuCatalog: List<MenuItem>? = null): Double {
+  return calculateTakeawayDrinkCount(items, menuCatalog) * TAKEAWAY_DRINK_FEE_RATE
+}
+
+
