@@ -66,35 +66,37 @@ jobs:
           RELEASE_TITLE="Debug APK Release ($TAG)"
           DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/latest/download/app-debug.apk"
           RELEASE_PAGE="https://github.com/${{ github.repository }}/releases/tag/${TAG}"
+          NOTES_FILE="/tmp/release-notes.md"
+
+          printf '%s\n' \
+            "### Android Debug APK Release" \
+            "" \
+            "- **Release Tag:** \`$TAG\`" \
+            "- **Asset:** \`app-debug.apk\`" \
+            "- **File Size:** $APK_SIZE_HUMAN ($APK_SIZE_BYTES bytes)" \
+            "- **SHA-256 Checksum:** \`$CHECKSUM\`" \
+            "- **Permanent Direct Download:** [Download app-debug.apk]($DOWNLOAD_URL)" \
+            "" \
+            "*Compiled natively inside Google AI Studio. Published automatically via GitHub Actions.*" > "$NOTES_FILE"
 
           echo "Creating GitHub Release with tag: $TAG"
-          gh release create "$TAG" "$APK_PATH" \
+          gh release create "$TAG" "${APK_PATH}#app-debug.apk" \
             --title "$RELEASE_TITLE" \
-            --notes "### Android Debug APK Release
-
-- **Application ID:** com.aistudio.gahwacafe.rkqmve
-- **Release Tag:** \`$TAG\`
-- **Asset:** \`app-debug.apk\`
-- **File Size:** $APK_SIZE_HUMAN ($APK_SIZE_BYTES bytes)
-- **SHA-256 Checksum:** \`$CHECKSUM\`
-- **Permanent Direct Download:** [Download app-debug.apk]($DOWNLOAD_URL)
-
-*Compiled natively inside Google AI Studio. Published automatically via GitHub Actions.*" \
+            --notes-file "$NOTES_FILE" \
             --latest
 
           echo "Writing Job Summary..."
-          cat <<EOF >> "$GITHUB_STEP_SUMMARY"
-          ## Android APK Release Published Successfully
-
-          | Attribute | Value |
-          |---|---|
-          | **Release Tag** | \`$TAG\` |
-          | **Asset Filename** | \`app-debug.apk\` |
-          | **APK Size** | $APK_SIZE_HUMAN ($APK_SIZE_BYTES bytes) |
-          | **SHA-256 Checksum** | \`$CHECKSUM\` |
-          | **Release Page** | [View Release]($RELEASE_PAGE) |
-          | **Direct Latest APK Download** | [Direct Download Link]($DOWNLOAD_URL) |
-
-          ### Direct Download URL:
-          \`$DOWNLOAD_URL\`
-          EOF
+          printf '%s\n' \
+            "## Android APK Release Published Successfully" \
+            "" \
+            "| Attribute | Value |" \
+            "|---|---|" \
+            "| **Release Tag** | \`$TAG\` |" \
+            "| **Asset Filename** | \`app-debug.apk\` |" \
+            "| **APK Size** | $APK_SIZE_HUMAN ($APK_SIZE_BYTES bytes) |" \
+            "| **SHA-256 Checksum** | \`$CHECKSUM\` |" \
+            "| **Release Page** | [View Release]($RELEASE_PAGE) |" \
+            "| **Direct Latest APK Download** | [Direct Download Link]($DOWNLOAD_URL) |" \
+            "" \
+            "### Direct Download URL:" \
+            "\`$DOWNLOAD_URL\`" >> "$GITHUB_STEP_SUMMARY"

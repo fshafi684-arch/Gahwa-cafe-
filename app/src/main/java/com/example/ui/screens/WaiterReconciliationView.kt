@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -69,6 +70,7 @@ import com.example.model.PaymentStatus
 import com.example.model.WaiterProfile
 import com.example.model.WaiterShiftReconciliation
 import com.example.ui.CafeViewModel
+import com.example.ui.theme.AdaptiveContainer
 import com.example.ui.theme.GahwaAmberBg
 import com.example.ui.theme.GahwaAmberText
 import com.example.ui.theme.GahwaGreen
@@ -136,18 +138,23 @@ fun WaiterReconciliationView(
   val countedCash = countedCashInput.toDoubleOrNull() ?: 0.0
   val discrepancy = countedCash - cashRevenue
 
-  Box(
+  AdaptiveContainer(
     modifier = Modifier
       .fillMaxSize()
       .background(HbWarmCream)
-  ) {
-    LazyColumn(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(horizontal = 16.dp),
-      contentPadding = PaddingValues(top = 16.dp, bottom = 32.dp),
-      verticalArrangement = Arrangement.spacedBy(14.dp)
+  ) { spec ->
+    Box(
+      modifier = Modifier.fillMaxSize(),
+      contentAlignment = Alignment.TopCenter
     ) {
+      LazyColumn(
+        modifier = Modifier
+          .fillMaxSize()
+          .widthIn(max = 920.dp)
+          .padding(horizontal = if (spec.isTabletOrWide) 28.dp else 16.dp),
+        contentPadding = PaddingValues(top = 16.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+      ) {
       // --- TOP HEADER ---
       item {
         Row(
@@ -313,7 +320,7 @@ fun WaiterReconciliationView(
 
       // --- 4 SUMMARY METRIC CARDS ---
       item {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (spec.isExpandedWidth) {
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -326,7 +333,6 @@ fun WaiterReconciliationView(
               iconBg = HbCaramel,
               modifier = Modifier.weight(1f)
             )
-
             ReconMetricCard(
               title = "የሚጠበቅ ጥሬ ገንዘብ",
               value = "${cashRevenue.toInt()} ብር",
@@ -335,12 +341,6 @@ fun WaiterReconciliationView(
               iconBg = Color(0xFF2E7D32),
               modifier = Modifier.weight(1f)
             )
-          }
-
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-          ) {
             ReconMetricCard(
               title = "ቴሌብር ክፍያ",
               value = "${telebirrRevenue.toInt()} ብር",
@@ -349,7 +349,6 @@ fun WaiterReconciliationView(
               iconBg = Color(0xFF0284C7),
               modifier = Modifier.weight(1f)
             )
-
             ReconMetricCard(
               title = "ሲቢኢ ብር / ባንክ",
               value = "${cbeRevenue.toInt()} ብር",
@@ -358,6 +357,54 @@ fun WaiterReconciliationView(
               iconBg = Color(0xFF7C3AED),
               modifier = Modifier.weight(1f)
             )
+          }
+        } else {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+              ReconMetricCard(
+                title = "ጠቅላላ የፈረቃ ገቢ",
+                value = "${totalRevenue.toInt()} ብር",
+                subtitle = "${paidOrders.size} የተከፈሉ ትዕዛዞች",
+                icon = Icons.Default.Payments,
+                iconBg = HbCaramel,
+                modifier = Modifier.weight(1f)
+              )
+
+              ReconMetricCard(
+                title = "የሚጠበቅ ጥሬ ገንዘብ",
+                value = "${cashRevenue.toInt()} ብር",
+                subtitle = "${cashOrders.size} የካሽ ደረሰኞች",
+                icon = Icons.Default.Receipt,
+                iconBg = Color(0xFF2E7D32),
+                modifier = Modifier.weight(1f)
+              )
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+              ReconMetricCard(
+                title = "ቴሌብር ክፍያ",
+                value = "${telebirrRevenue.toInt()} ብር",
+                subtitle = "${telebirrOrders.size} ዲጂታል ግብይቶች",
+                icon = Icons.Default.PhoneAndroid,
+                iconBg = Color(0xFF0284C7),
+                modifier = Modifier.weight(1f)
+              )
+
+              ReconMetricCard(
+                title = "ሲቢኢ ብር / ባንክ",
+                value = "${cbeRevenue.toInt()} ብር",
+                subtitle = "${cbeOrders.size} የባንክ ግብይቶች",
+                icon = Icons.Default.QrCode,
+                iconBg = Color(0xFF7C3AED),
+                modifier = Modifier.weight(1f)
+              )
+            }
           }
         }
       }
@@ -565,6 +612,30 @@ fun WaiterReconciliationView(
             )
           }
         }
+      } else if (spec.maxWidth >= 720.dp) {
+        items(waiterOrders.chunked(2)) { pair ->
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+          ) {
+            Box(modifier = Modifier.weight(1f)) {
+              ShiftOrderRow(
+                order = pair[0],
+                onSettleClick = { onProcessPayment(pair[0]) }
+              )
+            }
+            if (pair.size > 1) {
+              Box(modifier = Modifier.weight(1f)) {
+                ShiftOrderRow(
+                  order = pair[1],
+                  onSettleClick = { onProcessPayment(pair[1]) }
+                )
+              }
+            } else {
+              Spacer(modifier = Modifier.weight(1f))
+            }
+          }
+        }
       } else {
         items(waiterOrders) { order ->
           ShiftOrderRow(
@@ -672,6 +743,7 @@ fun WaiterReconciliationView(
       hostState = snackbarHostState,
       modifier = Modifier.align(Alignment.BottomCenter)
     )
+    }
   }
 }
 

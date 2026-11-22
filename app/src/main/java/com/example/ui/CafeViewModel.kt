@@ -4,14 +4,20 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CafeRepository
-import com.example.data.CloudSyncStatus
+import com.example.data.DeviceLicenseManager
+import com.example.data.DeviceLicenseRepository
+import com.example.model.APPROVAL_STATUS_APPROVED
+import com.example.model.APPROVAL_STATUS_PENDING
+import com.example.model.CloudSyncStatus
 import com.example.model.BankDepositRecord
 import com.example.model.CafeOrder
 import com.example.model.CafeTable
 import com.example.model.CashierProfile
 import com.example.model.CashierTab
+import com.example.model.DeviceLicenseState
 import com.example.model.InventoryItem
 import com.example.model.LowStockAlert
+import com.example.model.MSG_WAITING_FOR_ADMIN_APPROVAL
 import com.example.model.ManagerTab
 import com.example.model.MenuItem
 import com.example.model.MenuItemStockProfit
@@ -23,16 +29,24 @@ import com.example.model.PaymentStatus
 import com.example.model.Portal
 import com.example.model.ProfitSummary
 import com.example.model.RecipeItem
+import com.example.model.RegisteredStaffAccount
 import com.example.model.TableCleanliness
+import com.example.model.UserProfile
 import com.example.model.WaiterProfile
 import com.example.model.WaiterShiftReconciliation
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -58,8 +72,18 @@ class CafeViewModel(
   private val repository: CafeRepository = CafeRepository()
 ) : ViewModel() {
 
-  private val _currentPortal = MutableStateFlow(Portal.HOME)
+  private val _currentPortal = MutableStateFlow(Portal.ONBOARDING)
   val currentPortal: StateFlow<Portal> = _currentPortal.asStateFlow()
+
+  private val _currentUser = MutableStateFlow(
+    UserProfile(
+      fullName = "",
+      email = "",
+      role = "Waitstaff / አስተናጋጅ",
+      isLoggedIn = false
+    )
+  )
+  val currentUser: StateFlow<UserProfile> = _currentUser.asStateFlow()
 
   private val _currentManagerTab = MutableStateFlow(ManagerTab.DAILY_REPORT)
   val currentManagerTab: StateFlow<ManagerTab> = _currentManagerTab.asStateFlow()
@@ -78,12 +102,26 @@ class CafeViewModel(
 
   // Cashier & Bank state
   val cashiers: StateFlow<List<CashierProfile>> = repository.cashiers
-  val selectedCashier: StateFlow<CashierProfile> = repository.selectedCashier
+  val selectedCashier: StateFlow<CashierProfile?> = repository.selectedCashier
   val bankDeposits: StateFlow<List<BankDepositRecord>> = repository.bankDeposits
 
-  fun setSelectedCashier(cashier: CashierProfile) {
+  fun setSelectedCashier(cashier: CashierProfile?) {
     repository.setSelectedCashier(cashier)
   }
+
+  // Commercial 14-day Trial, Anti-Tamper Paywall & Firebase Console Cloud Licensing State
+  private val licenseManager = DeviceLicenseManager()
+  private var deviceLicenseRepository: DeviceLicenseRepository? = null
+  private var licenseObserverJob: Job? = null
+  private var authListenerRegistered = false
+
+  val deviceLicenseState: StateFlow<DeviceLicenseState> = licenseManager.licenseState
+
+  private val _cloudAuthUid = MutableStateFlow<String?>(null)
+  val cloudAuthUid: StateFlow<String?> = _cloudAuthUid.asStateFlow()
+
+  private val _cloudAuthEmail = MutableStateFlow<String?>(null)
+  val cloudAuthEmail: StateFlow<String?> = _cloudAuthEmail.asStateFlow()
 
   // Firebase Sync state
   val syncStatus: StateFlow<CloudSyncStatus> = repository.syncStatus
@@ -93,8 +131,133 @@ class CafeViewModel(
   val pendingSyncCount: StateFlow<Int> = repository.pendingSyncCount
   val isSyncingPendingOrders: StateFlow<Boolean> = repository.isSyncingPendingOrders
 
-  // WiFi Sync state
-  val wifiSyncState: StateFlow<com.example.data.wifi.WifiSyncState> = repository.wifiSyncState
+  fun syncPendingOrdersToCloud() {
+    repository.syncPendingOrdersToCloud()
+  }
+
+  fun syncAllToCloud() {
+    repository.syncAllToCloud()
+  }
+
+  fun initFirebase(context: Context) {
+    repository.initFirebase(context)
+    if (deviceLicenseRepository == null) {
+      try {
+        deviceLicenseRepository = DeviceLicenseRepository(context)
+      } catch (_: Exception) {
+      }
+    }
+    if (!authListenerRegistered) {
+      try {
+        val firebaseAuth = Firebase.auth
+        _cloudAuthUid.value = firebaseAuth.currentUser?.uid
+        _cloudAuthEmail.value = firebaseAuth.currentUser?.email
+        firebaseAuth.addAuthStateListener { authState ->
+          val user = authState.currentUser
+          _cloudAuthUid.value = user?.uid
+          _cloudAuthEmail.value = user?.email
+          if (user != null) {
+            attachCloudLicenseSync()
+          } else {
+            licenseObserverJob?.cancel()
+          }
+        }
+        authListenerRegistered = true
+        if (firebaseAuth.currentUser != null) {
+          attachCloudLicenseSync()
+        }
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  fun connectCloudLicenseWithGoogle(
+    context: Context,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit
+  ) {
+    repository.connectCloudSyncWithGoogle(
+      context = context,
+      onSuccess = onSuccess,
+      onError = onError,
+      coroutineScope = viewModelScope
+    )
+  }
+
+  fun signInWithGoogle(
+    context: Context,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit
+  ) {
+    repository.signInRegisteredUserWithGoogle(
+      context = context,
+      onSuccess = { profile ->
+        if (!profile.approvalStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
+          logoutUser(context)
+          _authError.value = MSG_WAITING_FOR_ADMIN_APPROVAL
+          onError(MSG_WAITING_FOR_ADMIN_APPROVAL)
+          return@signInRegisteredUserWithGoogle
+        }
+        _currentUser.value = profile
+        _authError.value = null
+        repository.saveUserSession(context, profile)
+        applyAuthenticatedRoleState(profile)
+        _currentPortal.value = getTargetPortalForRole(profile.role)
+        onSuccess()
+      },
+      onError = { msg ->
+        if (msg.contains("Waiting for Admin Approval", ignoreCase = true)) {
+          logoutUser(context)
+        }
+        _authError.value = msg
+        onError(msg)
+      },
+      coroutineScope = viewModelScope
+    )
+  }
+
+  fun registerWithGoogle(
+    context: Context,
+    phone: String,
+    role: String,
+    pin: String,
+    onSuccess: () -> Unit,
+    onPendingApproval: (String) -> Unit = {},
+    onError: (String) -> Unit
+  ) {
+    repository.registerUserWithGoogle(
+      context = context,
+      phone = phone,
+      role = role,
+      pin = pin,
+      onSuccess = { profile ->
+        if (!profile.approvalStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
+          logoutUser(context)
+          _authError.value = MSG_WAITING_FOR_ADMIN_APPROVAL
+          onPendingApproval(MSG_WAITING_FOR_ADMIN_APPROVAL)
+        } else {
+          _currentUser.value = profile
+          _authError.value = null
+          repository.saveUserSession(context, profile)
+          applyAuthenticatedRoleState(profile)
+          _currentPortal.value = getTargetPortalForRole(profile.role)
+          onSuccess()
+        }
+      },
+      onError = { msg ->
+        _authError.value = msg
+        onError(msg)
+      },
+      coroutineScope = viewModelScope
+    )
+  }
+
+  fun signOutGoogle(
+    context: Context,
+    onComplete: () -> Unit
+  ) {
+    repository.signOutGoogle(context, onComplete, viewModelScope)
+  }
 
   // Manager authentication state
   private val _isManagerAuthenticated = MutableStateFlow(false)
@@ -156,9 +319,7 @@ class CafeViewModel(
   }
 
   init {
-    // Default to Zehara initially
-    _selectedWaiter.value = repository.waiters.value.find { it.name.contains("Zehara") || it.name.contains("ዛህራ") }
-      ?: repository.waiters.value.firstOrNull()
+    _selectedWaiter.value = repository.waiters.value.firstOrNull()
 
     viewModelScope.launch {
       repository.waiters.collect { list ->
@@ -168,6 +329,36 @@ class CafeViewModel(
         }
       }
     }
+
+    // Re-evaluate anti-tamper license clock whenever historical sales or accounts change
+    viewModelScope.launch {
+      combine(repository.orders, repository.registeredAccounts) { orderList, accountList ->
+        val maxOrderTs = orderList.maxOfOrNull { it.timestamp } ?: 0L
+        val maxUserTs = accountList.maxOfOrNull { maxOf(it.createdAt, it.lastLoginAt) } ?: 0L
+        maxOf(maxOrderTs, maxUserTs)
+      }.collect { latestSaleOrActivityMs ->
+        if (latestSaleOrActivityMs > 0L && appContextRef != null) {
+          licenseManager.refreshEvaluation(latestSaleTimestampMs = latestSaleOrActivityMs)
+        }
+      }
+    }
+
+    // Periodic 60-second check so reaching Day 15 auto-locks promptly even if app stays open
+    viewModelScope.launch {
+      while (true) {
+        delay(60_000L)
+        if (appContextRef != null) {
+          val latestSaleMs = latestRecordedEvidenceTimestamp()
+          licenseManager.refreshEvaluation(latestSaleTimestampMs = latestSaleMs)
+        }
+      }
+    }
+  }
+
+  private fun latestRecordedEvidenceTimestamp(): Long {
+    val maxOrderTs = repository.orders.value.maxOfOrNull { it.timestamp } ?: 0L
+    val maxUserTs = repository.registeredAccounts.value.maxOfOrNull { maxOf(it.createdAt, it.lastLoginAt) } ?: 0L
+    return maxOf(maxOrderTs, maxUserTs)
   }
 
   fun initDatabase(context: Context) {
@@ -193,55 +384,74 @@ class CafeViewModel(
       }
     }
     repository.initDatabase(context)
+    val earliestOrderTs = repository.orders.value.minOfOrNull { it.timestamp } ?: 0L
+    licenseManager.init(
+      context = context,
+      latestSaleTimestampMs = latestRecordedEvidenceTimestamp(),
+      earliestKnownOrderTimestampMs = earliestOrderTs
+    )
+    restoreUserSession(context)
   }
 
-  fun initializeFirebase(context: Context) {
-    val appContext = context.applicationContext
-    viewModelScope.launch(Dispatchers.IO) {
-      repository.initFirebase(appContext)
+  private fun attachCloudLicenseSync() {
+    val repo = deviceLicenseRepository ?: return
+    val state = licenseManager.licenseState.value
+    if (state.deviceId.isBlank()) return
+
+    licenseObserverJob?.cancel()
+    licenseObserverJob = viewModelScope.launch {
+      val currentCafeName = repository.registeredAccounts.value
+        .firstOrNull { repository.isManagerRole(it.role) }
+        ?.fullName ?: ""
+
+      repo.syncCustomerTrialStatus(
+        deviceId = state.deviceId,
+        trialStartMs = state.trialStartMs,
+        daysElapsed = state.daysElapsed,
+        isExpired = state.isLocked,
+        cafeName = currentCafeName
+      )
+
+      repo.observeDeviceLicense(state.deviceId)
+        .catch { _ -> /* Non-fatal if offline; local tamper-proof vault continues working */ }
+        .collect { remoteLicense ->
+          if (remoteLicense != null) {
+            val serverUpdatedMs = remoteLicense.updatedAt?.toDate()?.time ?: 0L
+            if (serverUpdatedMs > 0L) {
+              licenseManager.refreshEvaluation(
+                latestSaleTimestampMs = latestRecordedEvidenceTimestamp(),
+                serverNowMs = serverUpdatedMs
+              )
+            }
+            if (remoteLicense.isAllowed || remoteLicense.status.equals("ACTIVATED", ignoreCase = true)) {
+              licenseManager.markLifetimeActivated(
+                activatedAtMs = remoteLicense.activatedAt?.toDate()?.time
+                  ?: remoteLicense.updatedAt?.toDate()?.time
+                  ?: System.currentTimeMillis(),
+                activatedBy = "Firebase Console (isAllowed)"
+              )
+            } else {
+              licenseManager.updateLastCloudSync()
+            }
+          }
+        }
     }
   }
 
-  fun connectFirebase(
-    context: Context,
-    projectId: String,
-    apiKey: String,
-    appId: String,
-    onResult: (Boolean, String) -> Unit
-  ) {
-    repository.connectFirebaseWithConfig(context, projectId, apiKey, appId, onResult)
+  fun refreshCloudLicenseNow(onResult: (String) -> Unit = {}) {
+    val repo = deviceLicenseRepository
+    if (repo == null || _cloudAuthUid.value == null) {
+      licenseManager.refreshEvaluation(latestSaleTimestampMs = latestRecordedEvidenceTimestamp())
+      onResult("Please connect Google Sync first so cloud activation can be checked.")
+      return
+    }
+    attachCloudLicenseSync()
+    onResult("Checking cloud activation status for ${licenseManager.licenseState.value.deviceId}...")
   }
 
-  fun syncAllToCloud() {
-    repository.syncAllToCloud()
-  }
-
-  fun syncPendingOrdersToCloud() {
-    repository.syncPendingOrdersToCloud()
-  }
-
-  fun initWifiSync(context: Context) {
-    repository.initWifiSync(context)
-  }
-
-  fun startWifiHost(context: Context) {
-    repository.startWifiHost(context)
-  }
-
-  fun startWifiClient(context: Context, hostIp: String) {
-    repository.startWifiClient(context, hostIp)
-  }
-
-  fun autoDiscoverWifiHost(context: Context, onFound: (String) -> Unit, onNotFound: () -> Unit) {
-    repository.autoDiscoverWifiHost(context, onFound, onNotFound)
-  }
-
-  fun syncWifiNow(context: Context) {
-    repository.syncWifiNow(context)
-  }
-
-  fun stopWifiSync() {
-    repository.stopWifiSync()
+  fun wipeAndResetAllData(context: Context) {
+    repository.wipeAndResetAllData(context)
+    _currentPortal.value = Portal.ONBOARDING
   }
 
   val totalDailyRevenue: StateFlow<Double> = orders.map { orderList ->
@@ -280,6 +490,290 @@ class CafeViewModel(
     _currentPortal.value = portal
     if (portal == Portal.WAITER && _selectedWaiter.value == null) {
       _isClockedIn.value = false
+    }
+  }
+
+  private val _authError = MutableStateFlow<String?>(null)
+  val authError: StateFlow<String?> = _authError.asStateFlow()
+
+  val registeredStaffUsers: StateFlow<List<UserProfile>> = repository.users
+  val registeredAccounts: StateFlow<List<RegisteredStaffAccount>> = repository.registeredAccounts
+  val hasRegisteredManager: StateFlow<Boolean> = repository.hasRegisteredManager
+  val passwordResetRequests: StateFlow<Set<String>> = repository.passwordResetRequests
+
+  fun clearAuthError() {
+    _authError.value = null
+  }
+
+  fun getTargetPortalForRole(role: String): Portal {
+    val clean = role.lowercase()
+    return when {
+      clean.contains("manager") || clean.contains("ስራ አስኪያጅ") -> Portal.MANAGER
+      clean.contains("cashier") || clean.contains("ካሼር") -> Portal.CASHIER
+      clean.contains("chef") || clean.contains("ሼፍ") || clean.contains("kitchen") || clean.contains("ማብሰያ") -> Portal.CHEF
+      else -> Portal.WAITER
+    }
+  }
+
+  fun isLikelyPhoneNumber(input: String): Boolean = repository.isLikelyPhoneNumber(input)
+
+  private fun applyAuthenticatedRoleState(profile: UserProfile) {
+    val roleLower = profile.role.lowercase()
+    val isManager = repository.isManagerRole(profile.role)
+    val isCashier = repository.isCashierRole(profile.role)
+    val isChef = roleLower.contains("chef") || roleLower.contains("ሼፍ") || roleLower.contains("kitchen") || roleLower.contains("ማብሰያ")
+    _isManagerAuthenticated.value = isManager
+    _isCashierAuthenticated.value = isCashier || isManager
+    _isKitchenAuthenticated.value = isChef || isManager
+    if (repository.isWaiterRole(profile.role)) {
+      autoClockInWaiterForUser(profile)
+    }
+  }
+
+  fun autoClockInWaiterForUser(user: UserProfile) {
+    if (!user.isLoggedIn || user.fullName.isBlank()) return
+    val userName = user.fullName.trim()
+    val userEmail = user.email.trim()
+    val currentWaiters = repository.waiters.value
+    val matched = currentWaiters.firstOrNull { w ->
+      w.name.equals(userName, ignoreCase = true) ||
+      (userEmail.isNotBlank() && w.name.equals(userEmail.substringBefore("@"), ignoreCase = true))
+    }
+    if (matched != null) {
+      clockInWaiter(matched)
+    }
+  }
+
+  fun loginUser(
+    email: String,
+    pin: String,
+    context: Context? = null,
+    onSuccess: () -> Unit = {},
+    onError: (String) -> Unit = {}
+  ) {
+    viewModelScope.launch {
+      val result = repository.authenticateUser(email, pin)
+      result.onSuccess { profile ->
+        if (!profile.approvalStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
+          logoutUser(context)
+          if (context != null) {
+            repository.signOutGoogle(context, onComplete = {}, coroutineScope = viewModelScope)
+          }
+          _authError.value = MSG_WAITING_FOR_ADMIN_APPROVAL
+          onError(MSG_WAITING_FOR_ADMIN_APPROVAL)
+          return@onSuccess
+        }
+        _currentUser.value = profile
+        _authError.value = null
+        if (context != null) {
+          repository.saveUserSession(context, profile)
+        }
+        applyAuthenticatedRoleState(profile)
+        _currentPortal.value = getTargetPortalForRole(profile.role)
+        onSuccess()
+      }.onFailure { ex ->
+        if (ex is CafeRepository.PendingApprovalException ||
+          (ex.localizedMessage?.contains("Waiting for Admin Approval", ignoreCase = true) == true)
+        ) {
+          logoutUser(context)
+          if (context != null) {
+            repository.signOutGoogle(context, onComplete = {}, coroutineScope = viewModelScope)
+          }
+        }
+        val msg = ex.localizedMessage ?: "Sign in failed"
+        _authError.value = msg
+        onError(msg)
+      }
+    }
+  }
+
+  fun registerUser(
+    fullName: String,
+    email: String,
+    phone: String,
+    role: String,
+    pin: String,
+    context: Context? = null,
+    onSuccess: () -> Unit = {},
+    onPendingApproval: (String) -> Unit = { msg -> onSuccess() },
+    onError: (String) -> Unit = {}
+  ) {
+    viewModelScope.launch {
+      val result = repository.registerUser(
+        fullName = fullName,
+        email = email,
+        role = role,
+        pin = pin,
+        phone = phone
+      )
+      result.onSuccess { profile ->
+        if (!profile.approvalStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
+          logoutUser(context)
+          if (context != null) {
+            repository.signOutGoogle(context, onComplete = {}, coroutineScope = viewModelScope)
+          }
+          _authError.value = MSG_WAITING_FOR_ADMIN_APPROVAL
+          onPendingApproval(MSG_WAITING_FOR_ADMIN_APPROVAL)
+        } else {
+          _currentUser.value = profile
+          _authError.value = null
+          if (context != null) {
+            repository.saveUserSession(context, profile)
+          }
+          applyAuthenticatedRoleState(profile)
+          _currentPortal.value = getTargetPortalForRole(profile.role)
+          onSuccess()
+        }
+      }.onFailure { ex ->
+        val msg = ex.localizedMessage ?: "Registration failed"
+        _authError.value = msg
+        onError(msg)
+      }
+    }
+  }
+
+  fun registerStaffByManager(
+    fullName: String,
+    email: String,
+    phone: String,
+    role: String,
+    pin: String,
+    waiterSection: String = "ውስጥ",
+    onSuccess: (UserProfile) -> Unit = {},
+    onError: (String) -> Unit = {}
+  ) {
+    viewModelScope.launch {
+      val result = repository.registerUser(
+        fullName = fullName,
+        email = email,
+        role = role,
+        pin = pin,
+        phone = phone,
+        waiterSection = waiterSection
+      )
+      result.onSuccess { profile ->
+        onSuccess(profile)
+      }.onFailure { ex ->
+        onError(ex.localizedMessage ?: "Could not register staff member")
+      }
+    }
+  }
+
+  fun toggleStaffApproval(
+    userId: String,
+    approve: Boolean,
+    onSuccess: () -> Unit = {},
+    onError: (String) -> Unit = {}
+  ) {
+    viewModelScope.launch {
+      val targetStatus = if (approve) APPROVAL_STATUS_APPROVED else APPROVAL_STATUS_PENDING
+      val result = repository.setUserApprovalStatus(userId, targetStatus)
+      result.onSuccess {
+        onSuccess()
+      }.onFailure { ex ->
+        onError(ex.localizedMessage ?: "Failed to update approval status")
+      }
+    }
+  }
+
+  fun resetRegisteredUserPassword(
+    userId: String,
+    newPassword: String,
+    onSuccess: () -> Unit = {},
+    onError: (String) -> Unit = {}
+  ) {
+    viewModelScope.launch {
+      val result = repository.resetRegisteredUserPassword(userId, newPassword)
+      result.onSuccess {
+        onSuccess()
+      }.onFailure { ex ->
+        onError(ex.localizedMessage ?: "Failed to reset password")
+      }
+    }
+  }
+
+  fun updateRegisteredUserWork(
+    userId: String,
+    newFullName: String,
+    newPhone: String,
+    newRole: String,
+    waiterSection: String = "ውስጥ",
+    onSuccess: () -> Unit = {},
+    onError: (String) -> Unit = {}
+  ) {
+    viewModelScope.launch {
+      val result = repository.updateRegisteredUserWork(
+        userId = userId,
+        newFullName = newFullName,
+        newPhone = newPhone,
+        newRole = newRole,
+        waiterSection = waiterSection
+      )
+      result.onSuccess {
+        onSuccess()
+      }.onFailure { ex ->
+        onError(ex.localizedMessage ?: "Failed to update staff work role")
+      }
+    }
+  }
+
+  fun deleteRegisteredUser(
+    userId: String,
+    onSuccess: () -> Unit = {},
+    onError: (String) -> Unit = {}
+  ) {
+    viewModelScope.launch {
+      val result = repository.deleteRegisteredUser(userId)
+      result.onSuccess {
+        onSuccess()
+      }.onFailure { ex ->
+        onError(ex.localizedMessage ?: "Failed to remove user")
+      }
+    }
+  }
+
+  fun requestPasswordReset(
+    identifier: String,
+    onSuccess: (String) -> Unit = {},
+    onError: (String) -> Unit = {}
+  ) {
+    viewModelScope.launch {
+      val result = repository.requestPasswordReset(identifier)
+      result.onSuccess { matchedName ->
+        onSuccess(matchedName)
+      }.onFailure { ex ->
+        onError(ex.localizedMessage ?: "Account not found")
+      }
+    }
+  }
+
+  fun logoutUser(context: Context? = null) {
+    _currentUser.value = _currentUser.value.copy(isLoggedIn = false)
+    if (context != null) {
+      repository.clearUserSession(context)
+    }
+    _isManagerAuthenticated.value = false
+    _isCashierAuthenticated.value = false
+    _isKitchenAuthenticated.value = false
+    _isClockedIn.value = false
+    _selectedWaiter.value = null
+    _currentPortal.value = Portal.ONBOARDING
+  }
+
+  fun restoreUserSession(context: Context) {
+    val saved = repository.getSavedUserSession(context) ?: return
+    viewModelScope.launch {
+      val verified = repository.verifySavedSession(saved.email)
+      if (verified != null) {
+        _currentUser.value = verified
+        applyAuthenticatedRoleState(verified)
+        _currentPortal.value = getTargetPortalForRole(verified.role)
+      } else {
+        repository.clearUserSession(context)
+        repository.signOutGoogle(context, onComplete = {}, coroutineScope = viewModelScope)
+        _currentUser.value = _currentUser.value.copy(isLoggedIn = false)
+        _currentPortal.value = Portal.ONBOARDING
+      }
     }
   }
 
@@ -432,13 +926,7 @@ class CafeViewModel(
   }
 
   fun resetWaiterPin(waiterId: String): Boolean {
-    val defaultPin = when (waiterId) {
-      "w_zehara" -> "1111"
-      "w_jamila" -> "2222"
-      "w_yacin" -> "3333"
-      else -> "1111"
-    }
-    return updateWaiterPin(waiterId, defaultPin)
+    return updateWaiterPin(waiterId, "1111")
   }
 
   fun verifyAndClockInWaiter(waiter: WaiterProfile, enteredPin: String): Boolean {
@@ -696,7 +1184,8 @@ class CafeViewModel(
       return OrderPlacementResult.Error("ትዕዛዝ አልተመረጠም (No valid items)")
     }
 
-    val waiterName = _selectedWaiter.value?.name ?: "Zehara (ዛህራ)"
+    val waiterName = _selectedWaiter.value?.name
+      ?: _currentUser.value.fullName.ifBlank { "Waiter (አስተናጋጅ)" }
     val tableNumber = if (takeaway) 0 else 1
     val calculatedTakeawayFee = if (takeaway) {
       orderItems.sumOf { it.packagedQuantity * com.example.model.TAKEAWAY_DRINK_FEE_RATE }
@@ -857,12 +1346,5 @@ class CafeViewModel(
     repository.seedSampleHistoricalOrders()
   }
 
-  fun getZeharaSections() = repository.getZeharaSections()
-  fun getJamilaSections() = repository.getJamilaSections()
-  fun getYacinSections() = repository.getYacinSections()
-  fun getLaylaSections() = repository.getLaylaSections()
-  fun getTariqSections() = repository.getTariqSections()
-  fun getAmeenSections() = repository.getAmeenSections()
-  fun getFatimaSections() = repository.getFatimaSections()
-  fun getZaydSections() = repository.getZaydSections()
+  fun getWaiterSectionsByName(waiterName: String) = repository.getWaiterSectionsByName(waiterName)
 }

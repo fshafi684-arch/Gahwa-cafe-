@@ -11,14 +11,17 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -31,6 +34,7 @@ import androidx.compose.material.icons.filled.Addchart
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Refresh
@@ -71,6 +75,7 @@ import com.example.ui.charts.RechartsAreaChart
 import com.example.ui.charts.RechartsBarChart
 import com.example.ui.charts.RechartsPieChart
 import com.example.ui.charts.RechartsTooltipCard
+import com.example.ui.theme.AdaptiveContainer
 import com.example.ui.theme.GahwaCardBg
 import com.example.ui.theme.GahwaSolidCardBorder
 import com.example.ui.theme.GahwaTextMuted
@@ -80,6 +85,7 @@ import com.example.ui.theme.HbCaramel
 import com.example.ui.theme.HbDarkRoast
 import com.example.ui.theme.HbFrothWhite
 import com.example.ui.theme.HbWarmCream
+import com.example.ui.theme.MainAppBackground
 import kotlinx.coroutines.launch
 
 @Composable
@@ -87,7 +93,8 @@ fun RevenueDashboardScreen(
   viewModel: CafeViewModel,
   onNavigateBack: () -> Unit,
   modifier: Modifier = Modifier,
-  isEmbeddedInManagerPortal: Boolean = false
+  isEmbeddedInManagerPortal: Boolean = false,
+  onExportPdf: (() -> Unit)? = null
 ) {
   val orders by viewModel.orders.collectAsState()
   var selectedTimeframe by remember { mutableStateOf(TrendTimeframe.DAILY) }
@@ -127,17 +134,23 @@ fun RevenueDashboardScreen(
     (points.maxOfOrNull { it.totalRevenue } ?: 1.0).coerceAtLeast(1.0)
   }
 
-  Box(
+  AdaptiveContainer(
     modifier = modifier
       .fillMaxSize()
-      .background(HbFrothWhite)
-  ) {
-    LazyColumn(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(horizontal = 18.dp),
-      verticalArrangement = Arrangement.spacedBy(16.dp)
+      .background(MainAppBackground)
+  ) { spec ->
+    Box(
+      modifier = Modifier.fillMaxSize(),
+      contentAlignment = Alignment.TopCenter
     ) {
+      LazyColumn(
+        modifier = Modifier
+          .widthIn(max = 1120.dp)
+          .fillMaxWidth()
+          .fillMaxHeight()
+          .padding(horizontal = if (spec.isTabletOrWide) 24.dp else 18.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+      ) {
       // 1. TOP APP BAR (Only if full screen; omitted or customized if embedded)
       if (!isEmbeddedInManagerPortal) {
         item {
@@ -231,18 +244,51 @@ fun RevenueDashboardScreen(
                 fontSize = 11.5.sp
               )
             }
-            Box(
-              modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(HbCaramel)
-                .padding(horizontal = 8.dp, vertical = 4.dp)
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-              Text(
-                text = "VERIFIED ONLY",
-                color = HbFrothWhite,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.ExtraBold
-              )
+              onExportPdf?.let { onExport ->
+                Box(
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFFD97706))
+                    .clickable { onExport() }
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                    .testTag("revenue_export_pdf_button"),
+                  contentAlignment = Alignment.Center
+                ) {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                      imageVector = Icons.Default.PictureAsPdf,
+                      contentDescription = "Export PDF",
+                      tint = Color.White,
+                      modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                      text = "PDF",
+                      color = Color.White,
+                      fontSize = 11.sp,
+                      fontWeight = FontWeight.Bold
+                    )
+                  }
+                }
+              }
+
+              Box(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(HbCaramel)
+                  .padding(horizontal = 8.dp, vertical = 5.dp)
+              ) {
+                Text(
+                  text = "VERIFIED ONLY",
+                  color = HbFrothWhite,
+                  fontSize = 9.sp,
+                  fontWeight = FontWeight.ExtraBold
+                )
+              }
             }
           }
         }
@@ -346,18 +392,18 @@ fun RevenueDashboardScreen(
 
       // 3. EXECUTIVE KPI CARDS
       item {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          // Primary Revenue Hero Card
+        val heroCard: @Composable (Modifier) -> Unit = { cardModifier ->
           Card(
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = HbCaramel),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF8F471B)),
-            modifier = Modifier.fillMaxWidth()
+            border = BorderStroke(1.dp, Color(0xFF8F471B)),
+            modifier = cardModifier
           ) {
             Column(
               modifier = Modifier
-                .fillMaxWidth()
-                .padding(18.dp)
+                .fillMaxSize()
+                .padding(18.dp),
+              verticalArrangement = Arrangement.SpaceBetween
             ) {
               Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -425,103 +471,128 @@ fun RevenueDashboardScreen(
               }
             }
           }
+        }
 
-          // Takeaway & Dine-in Breakdown Cards Row
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        val dineInSubCard: @Composable (Modifier) -> Unit = { cardModifier ->
+          Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
+            border = BorderStroke(1.dp, GahwaSolidCardBorder),
+            modifier = cardModifier
           ) {
-            // Dine-in Sub-card
-            Card(
-              shape = RoundedCornerShape(16.dp),
-              colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
-              border = androidx.compose.foundation.BorderStroke(1.dp, GahwaSolidCardBorder),
-              modifier = Modifier.weight(1f)
-            ) {
-              Column(modifier = Modifier.padding(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                  Box(
-                    modifier = Modifier
-                      .size(24.dp)
-                      .clip(CircleShape)
-                      .background(HbDarkRoast),
-                    contentAlignment = Alignment.Center
-                  ) {
-                    Icon(
-                      imageVector = Icons.Default.Restaurant,
-                      contentDescription = null,
-                      tint = HbFrothWhite,
-                      modifier = Modifier.size(13.dp)
-                    )
-                  }
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text(
-                    text = "እዚህ መመገቢያ",
-                    color = GahwaTextPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+            Column(modifier = Modifier.padding(14.dp)) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                  modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(HbDarkRoast),
+                  contentAlignment = Alignment.Center
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Restaurant,
+                    contentDescription = null,
+                    tint = HbFrothWhite,
+                    modifier = Modifier.size(13.dp)
                   )
                 }
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                  text = "${summary.dineInRevenue.toInt()} ብር",
-                  color = HbDarkRoast,
-                  fontSize = 18.sp,
+                  text = "እዚህ መመገቢያ",
+                  color = GahwaTextPrimary,
+                  fontSize = 12.sp,
                   fontWeight = FontWeight.Bold
                 )
-                Text(
-                  text = "${summary.dineInOrdersCount} ትዕዛዞች",
-                  color = GahwaTextSecondary,
-                  fontSize = 11.sp
-                )
               }
+              Spacer(modifier = Modifier.height(6.dp))
+              Text(
+                text = "${summary.dineInRevenue.toInt()} ብር",
+                color = HbDarkRoast,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+              )
+              Text(
+                text = "${summary.dineInOrdersCount} ትዕዛዞች",
+                color = GahwaTextSecondary,
+                fontSize = 11.sp
+              )
             }
+          }
+        }
 
-            // Takeaway Sub-card with 10 ETB Fee Highlight
-            Card(
-              shape = RoundedCornerShape(16.dp),
-              colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
-              border = androidx.compose.foundation.BorderStroke(1.dp, GahwaSolidCardBorder),
-              modifier = Modifier.weight(1f)
-            ) {
-              Column(modifier = Modifier.padding(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                  Box(
-                    modifier = Modifier
-                      .size(24.dp)
-                      .clip(CircleShape)
-                      .background(HbCaramel),
-                    contentAlignment = Alignment.Center
-                  ) {
-                    Icon(
-                      imageVector = Icons.Default.ShoppingBag,
-                      contentDescription = null,
-                      tint = HbFrothWhite,
-                      modifier = Modifier.size(13.dp)
-                    )
-                  }
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text(
-                    text = "ፓኬጅ (Takeaway)",
-                    color = GahwaTextPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+        val takeawaySubCard: @Composable (Modifier) -> Unit = { cardModifier ->
+          Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
+            border = BorderStroke(1.dp, GahwaSolidCardBorder),
+            modifier = cardModifier
+          ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                  modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(HbCaramel),
+                  contentAlignment = Alignment.Center
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.ShoppingBag,
+                    contentDescription = null,
+                    tint = HbFrothWhite,
+                    modifier = Modifier.size(13.dp)
                   )
                 }
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                  text = "${summary.takeawayRevenue.toInt()} ብር",
-                  color = HbCaramel,
-                  fontSize = 18.sp,
+                  text = "ፓኬጅ (Takeaway)",
+                  color = GahwaTextPrimary,
+                  fontSize = 12.sp,
                   fontWeight = FontWeight.Bold
                 )
-                Text(
-                  text = "+${summary.takeawayFees.toInt()} ብር የፓኬጅ ክፍያ",
-                  color = Color(0xFF16A34A),
-                  fontSize = 11.sp,
-                  fontWeight = FontWeight.SemiBold
-                )
               }
+              Spacer(modifier = Modifier.height(6.dp))
+              Text(
+                text = "${summary.takeawayRevenue.toInt()} ብር",
+                color = HbCaramel,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+              )
+              Text(
+                text = "+${summary.takeawayFees.toInt()} ብር የፓኬጅ ክፍያ",
+                color = Color(0xFF16A34A),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+              )
+            }
+          }
+        }
+
+        if (spec.isExpandedWidth) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+          ) {
+            heroCard(Modifier.weight(1.4f).fillMaxHeight())
+            Column(
+              modifier = Modifier.weight(1f).fillMaxHeight(),
+              verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+              dineInSubCard(Modifier.fillMaxWidth().weight(1f))
+              takeawaySubCard(Modifier.fillMaxWidth().weight(1f))
+            }
+          }
+        } else {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            heroCard(Modifier.fillMaxWidth())
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+              dineInSubCard(Modifier.weight(1f))
+              takeawaySubCard(Modifier.weight(1f))
             }
           }
         }
@@ -540,107 +611,100 @@ fun RevenueDashboardScreen(
               .fillMaxWidth()
               .padding(18.dp)
           ) {
-            // Header & Chart Type Selector (Recharts Area vs Bar)
+            // Header & Chart Type Selector (Recharts Area vs Bar - Minimized)
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically
             ) {
-              Column {
+              Column(
+                modifier = Modifier
+                  .weight(1f, fill = false)
+                  .padding(end = 8.dp)
+              ) {
                 Text(
                   text = "የገቢ ገበታ (REVENUE TRENDS)",
                   color = GahwaTextPrimary,
-                  fontSize = 15.sp,
-                  fontWeight = FontWeight.Bold
+                  fontSize = 14.5.sp,
+                  fontWeight = FontWeight.Bold,
+                  maxLines = 1
                 )
                 Text(
                   text = "D3 Monotone Spline & Coordinate Scales",
                   color = GahwaTextSecondary,
-                  fontSize = 11.sp
+                  fontSize = 10.5.sp,
+                  maxLines = 1
                 )
               }
 
-              // Toggle between Area Curve & Bar Chart
+              // Minimized Toggle between Area Curve & Bar Chart (አምድ እና መስመር)
               Row(
                 modifier = Modifier
-                  .clip(RoundedCornerShape(12.dp))
+                  .clip(RoundedCornerShape(8.dp))
                   .background(HbDarkRoast)
-                  .padding(2.dp)
+                  .padding(2.dp),
+                verticalAlignment = Alignment.CenterVertically
               ) {
+                // መስመር (Line)
                 Box(
                   modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(if (selectedChartType == ChartType.AREA_CURVE) HbCaramel else Color.Transparent)
                     .clickable { selectedChartType = ChartType.AREA_CURVE }
-                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                    .padding(horizontal = 7.dp, vertical = 4.dp)
                     .testTag("chart_type_area"),
                   contentAlignment = Alignment.Center
                 ) {
-                  Row(verticalAlignment = Alignment.CenterVertically) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                  ) {
                     Icon(
                       imageVector = Icons.Default.Timeline,
                       contentDescription = "Area Curve",
                       tint = if (selectedChartType == ChartType.AREA_CURVE) HbFrothWhite else HbWarmCream,
-                      modifier = Modifier.size(15.dp)
+                      modifier = Modifier.size(13.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
                     Text(
                       text = "መስመር",
                       color = if (selectedChartType == ChartType.AREA_CURVE) HbFrothWhite else HbWarmCream,
                       fontSize = 11.sp,
-                      fontWeight = FontWeight.Bold
+                      fontWeight = FontWeight.Bold,
+                      maxLines = 1,
+                      softWrap = false
                     )
                   }
                 }
 
+                // አምድ (Bar)
                 Box(
                   modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(if (selectedChartType == ChartType.BAR_CHART) HbCaramel else Color.Transparent)
                     .clickable { selectedChartType = ChartType.BAR_CHART }
-                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                    .padding(horizontal = 7.dp, vertical = 4.dp)
                     .testTag("chart_type_bar"),
                   contentAlignment = Alignment.Center
                 ) {
-                  Row(verticalAlignment = Alignment.CenterVertically) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                  ) {
                     Icon(
                       imageVector = Icons.Default.BarChart,
                       contentDescription = "Bar Chart",
                       tint = if (selectedChartType == ChartType.BAR_CHART) HbFrothWhite else HbWarmCream,
-                      modifier = Modifier.size(15.dp)
+                      modifier = Modifier.size(13.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
                     Text(
                       text = "አምድ",
                       color = if (selectedChartType == ChartType.BAR_CHART) HbFrothWhite else HbWarmCream,
                       fontSize = 11.sp,
-                      fontWeight = FontWeight.Bold
-                    )
-                  }
-                }
-
-                Box(
-                  modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (selectedChartType == ChartType.PIE_CHART) HbCaramel else Color.Transparent)
-                    .clickable { selectedChartType = ChartType.PIE_CHART }
-                    .padding(horizontal = 8.dp, vertical = 5.dp)
-                    .testTag("chart_type_pie"),
-                  contentAlignment = Alignment.Center
-                ) {
-                  Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                      imageVector = Icons.Default.PieChart,
-                      contentDescription = "Category Donut",
-                      tint = if (selectedChartType == ChartType.PIE_CHART) HbFrothWhite else HbWarmCream,
-                      modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                      text = "ክፍልፋይ",
-                      color = if (selectedChartType == ChartType.PIE_CHART) HbFrothWhite else HbWarmCream,
-                      fontSize = 11.sp,
-                      fontWeight = FontWeight.Bold
+                      fontWeight = FontWeight.Bold,
+                      maxLines = 1,
+                      softWrap = false
                     )
                   }
                 }
@@ -772,73 +836,159 @@ fun RevenueDashboardScreen(
         }
       }
 
-      itemsIndexed(points) { index, point ->
-        val isSelected = selectedPointIndex == index
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) Color(0xFFF4DEC0) else GahwaCardBg
-          ),
-          border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            if (isSelected) HbCaramel else GahwaSolidCardBorder
-          ),
-          modifier = Modifier
-            .fillMaxWidth()
-            .clickable { selectedPointIndex = index }
-            .testTag("data_row_$index")
-        ) {
-          Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Column {
-                Text(
-                  text = point.label,
-                  color = GahwaTextPrimary,
-                  fontSize = 14.sp,
-                  fontWeight = FontWeight.Bold
-                )
-                Text(
-                  text = "${point.ordersCount} ትዕዛዞች (${point.dineInCount} መመገቢያ • ${point.takeawayCount} ፓኬጅ)",
-                  color = GahwaTextMuted,
-                  fontSize = 11.5.sp
-                )
-              }
+      val indexedPoints = points.mapIndexed { idx, pt -> idx to pt }
+      if (spec.isTabletOrWide) {
+        itemsIndexed(indexedPoints.chunked(2)) { _, rowPairs ->
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+          ) {
+            rowPairs.forEach { (index, point) ->
+              val isSelected = selectedPointIndex == index
+              Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(
+                  containerColor = if (isSelected) Color(0xFFF4DEC0) else GahwaCardBg
+                ),
+                border = BorderStroke(
+                  1.dp,
+                  if (isSelected) HbCaramel else GahwaSolidCardBorder
+                ),
+                modifier = Modifier
+                  .weight(1f)
+                  .fillMaxHeight()
+                  .clickable { selectedPointIndex = index }
+                  .testTag("data_row_$index")
+              ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text = point.label,
+                        color = GahwaTextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                      )
+                      Text(
+                        text = "${point.ordersCount} ትዕዛዞች (${point.dineInCount} መመገቢያ • ${point.takeawayCount} ፓኬጅ)",
+                        color = GahwaTextMuted,
+                        fontSize = 11.5.sp
+                      )
+                    }
 
-              Column(horizontalAlignment = Alignment.End) {
-                Text(
-                  text = "${point.totalRevenue.toInt()} ብር",
-                  color = if (point.totalRevenue > 0) HbDarkRoast else GahwaTextMuted,
-                  fontSize = 16.sp,
-                  fontWeight = FontWeight.Bold
-                )
-                if (point.takeawayFees > 0) {
-                  Text(
-                    text = "+${point.takeawayFees.toInt()} ብር ፓኬጅ",
+                    Column(horizontalAlignment = Alignment.End) {
+                      Text(
+                        text = "${point.totalRevenue.toInt()} ብር",
+                        color = if (point.totalRevenue > 0) HbDarkRoast else GahwaTextMuted,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                      )
+                      if (point.takeawayFees > 0) {
+                        Text(
+                          text = "+${point.takeawayFees.toInt()} ብር ፓኬጅ",
+                          color = HbCaramel,
+                          fontSize = 10.5.sp,
+                          fontWeight = FontWeight.Bold
+                        )
+                      }
+                    }
+                  }
+
+                  Spacer(modifier = Modifier.height(8.dp))
+
+                  val fraction = (point.totalRevenue / maxPointRevenue).toFloat().coerceIn(0f, 1f)
+                  LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .height(6.dp)
+                      .clip(RoundedCornerShape(3.dp)),
                     color = HbCaramel,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold
+                    trackColor = Color(0xFFE8D1BA)
                   )
                 }
               }
             }
+            if (rowPairs.size == 1) {
+              Spacer(modifier = Modifier.weight(1f))
+            }
+          }
+        }
+      } else {
+        itemsIndexed(points) { index, point ->
+          val isSelected = selectedPointIndex == index
+          Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+              containerColor = if (isSelected) Color(0xFFF4DEC0) else GahwaCardBg
+            ),
+            border = BorderStroke(
+              1.dp,
+              if (isSelected) HbCaramel else GahwaSolidCardBorder
+            ),
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { selectedPointIndex = index }
+              .testTag("data_row_$index")
+          ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Column {
+                  Text(
+                    text = point.label,
+                    color = GahwaTextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                  )
+                  Text(
+                    text = "${point.ordersCount} ትዕዛዞች (${point.dineInCount} መመገቢያ • ${point.takeawayCount} ፓኬጅ)",
+                    color = GahwaTextMuted,
+                    fontSize = 11.5.sp
+                  )
+                }
 
-            Spacer(modifier = Modifier.height(8.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                  Text(
+                    text = "${point.totalRevenue.toInt()} ብር",
+                    color = if (point.totalRevenue > 0) HbDarkRoast else GahwaTextMuted,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                  )
+                  if (point.takeawayFees > 0) {
+                    Text(
+                      text = "+${point.takeawayFees.toInt()} ብር ፓኬጅ",
+                      color = HbCaramel,
+                      fontSize = 10.5.sp,
+                      fontWeight = FontWeight.Bold
+                    )
+                  }
+                }
+              }
 
-            // Relative progress bar indicating share of peak period
-            val fraction = (point.totalRevenue / maxPointRevenue).toFloat().coerceIn(0f, 1f)
-            LinearProgressIndicator(
-              progress = { fraction },
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(3.dp)),
-              color = HbCaramel,
-              trackColor = Color(0xFFE8D1BA)
-            )
+              Spacer(modifier = Modifier.height(8.dp))
+
+              // Relative progress bar indicating share of peak period
+              val fraction = (point.totalRevenue / maxPointRevenue).toFloat().coerceIn(0f, 1f)
+              LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(6.dp)
+                  .clip(RoundedCornerShape(3.dp)),
+                color = HbCaramel,
+                trackColor = Color(0xFFE8D1BA)
+              )
+            }
           }
         }
       }
@@ -855,6 +1005,7 @@ fun RevenueDashboardScreen(
         .align(Alignment.BottomCenter)
         .padding(bottom = 16.dp)
     )
+    }
   }
 }
 

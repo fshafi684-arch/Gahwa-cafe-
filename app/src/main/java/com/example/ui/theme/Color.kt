@@ -2,72 +2,97 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// -------------------------------------------------------------
-// Exact 4 Color Palette from Reference Image (GAHWA CAFE / ጋህዋ ካፌ)
-// #5E2A12 | #AF6332 | #F9E5CA | #FFF8EF
-// -------------------------------------------------------------
-val HbDarkRoast = Color(0xFF5E2A12)   // #5E2A12 - Deep rich roast brown (Primary Dark Accent & Typography)
-val HbCaramel = Color(0xFFAF6332)     // #AF6332 - Warm caramel / roasted terracotta accent
-val HbWarmCream = Color(0xFFF9E5CA)   // #F9E5CA - Warm almond cream / soft latte surface (Warm card color)
-val HbFrothWhite = Color(0xFFFFF8EF)  // #FFF8EF - Pure milk froth / bright warm text & highlight
+// ==============================================================================
+// Signature Gahwa Cafe Ethiopian Warm Coffee Palette (October 17 Version)
+// (#5E2A12, #AF6332, #F9E5CA, #FFF8EF)
+// ==============================================================================
 
-// Coffeehouse Canvas Background - Bright creamy milk froth outside of the cards (#FFF8EF & #F9E5CA)
-val GahwaCanvasBg = HbFrothWhite          // #FFF8EF - Bright creamy milk froth canvas outside cards
-val GahwaBgDark = HbFrothWhite            // Mapped to bright froth white for global canvas
-val GahwaUploadedBg = HbFrothWhite
-val GahwaBgMid = Color(0xFFFAF0E3)        // Soft warm cream highlight
-val GahwaBgTop = HbFrothWhite
+// Core Coffee & Froth Palette Tokens
+val HbDarkRoast = Color(0xFF5E2A12)       // #5E2A12 - Deep espresso brown / rich dark roast
+val HbCaramel = Color(0xFFAF6332)         // #AF6332 - Roasted terracotta caramel
+val HbWarmCream = Color(0xFFF9E5CA)       // #F9E5CA - Warm almond cream / buttery froth surface
+val HbFrothWhite = Color(0xFFFFF8EF)      // #FFF8EF - Pure milk froth canvas / warm froth white
 
-// The 3 Explicit Card Colors from User (#5E2A12, #AF6332, #F9E5CA)
-val GahwaCardDarkRoast = HbDarkRoast      // #5E2A12 - Deep rich espresso roast card
-val GahwaCardCaramel = HbCaramel          // #AF6332 - Warm caramel / roasted terracotta card
-val GahwaCardCream = HbWarmCream          // #F9E5CA - Warm almond cream card
-val GahwaCardBg = HbWarmCream             // Default card background (#F9E5CA)
-val GahwaCardMocha = HbDarkRoast          // #5E2A12
-val GahwaCardInnerBg = Color(0xFFF0D6B6)  // Inner container warm cream
-val GahwaCardHover = Color(0xFFF4DEC0)    // Soft cream active hover
-val GahwaDialogBg = HbFrothWhite          // Clean bright dialog container
-val GahwaSurfaceBg = HbWarmCream          // Warm cream surface container
+// Backgrounds
+val MainAppBackground = Color(0xFFFFF8EF) // #FFF8EF - Base warm froth canvas
+val CardSurface = Color(0xFFFFFFFF)       // Clean white card surface
+val ActiveHoverSurface = Color(0xFFF9E5CA)// #F9E5CA - Active hover / cream pill surface
+val InputInnerDark = Color(0xFFFAF2E8)    // Soft creamy froth input container
 
-// Solid card borders
-val GahwaSolidCardBorder = Color(0xFFDEC3A6)
-val GahwaDarkCardBorder = HbDarkRoast
+// Primary Accent
+val GoldMain = Color(0xFFAF6332)          // #AF6332 - Signature caramel amber
+val GoldDark = Color(0xFF8F471B)          // #8F471B - Deep caramel tone
 
-// Accent & Disc references
-val GahwaCreamDisc = HbWarmCream  // #F9E5CA
-val GahwaAmberDisc = HbCaramel    // #AF6332
-
-val GahwaGold = HbCaramel         // #AF6332
-val GahwaGoldLight = HbWarmCream  // #F9E5CA
-val GahwaGoldDark = HbDarkRoast   // #5E2A12
-val GahwaGoldPillBg = HbWarmCream // #F9E5CA
-
-// Primary Text Tokens (High contrast)
-val GahwaTextPrimary = HbDarkRoast      // Deep dark espresso (#5E2A12) on cream cards
-val GahwaTextSecondary = HbCaramel     // Warm caramel (#AF6332) on cream cards
-val GahwaTextMuted = Color(0xFF7A4A2B) // Readable coffee brown
-val GahwaTextDark = HbDarkRoast
-
-// Text outside the cards (On bright #FFF8EF background)
-val GahwaTitleOnBright = HbDarkRoast   // #5E2A12 - Bold dark roast title on bright background
-val GahwaSubtitleOnBright = HbCaramel // #AF6332 - Warm caramel subtitle on bright background
-
-// Text inside dark cards (#5E2A12 & #AF6332)
-val GahwaTitleOnDark = HbFrothWhite    // #FFF8EF - Bright milk froth on dark roast cards
-val GahwaSubtitleOnDark = HbWarmCream  // #F9E5CA - Warm cream on dark roast cards
+// Typography Tokens
+val TextPrimaryHeadings = Color(0xFF5E2A12) // #5E2A12 - Deep espresso headings
+val TextSecondaryBody = Color(0xFF7A4A2B)   // #7A4A2B - Rich coffee brown secondary body text
+val TextMutedLabels = Color(0xFFA67B5B)     // #A67B5B - Warm coffee bean placeholder & labels
 
 // Status Colors
-val GahwaGreen = Color(0xFF16A34A)
-val GahwaGreenBg = Color(0xFFDCFCE7)
-val GahwaGreenBorder = Color(0xFF86EFAC)
-val GahwaGreenText = Color(0xFF15803D)
+val StatusSuccess = Color(0xFF15803D)       // Fresh green (Served/Done)
+val StatusSuccessBg = Color(0xFFDCFCE7)     // Fresh mint/green background
+val StatusWarning = Color(0xFFB45309)       // Warm amber (Ready/Active)
+val StatusWarningBg = Color(0xFFFEF3C7)     // Warm amber background
+val StatusError = Color(0xFFDC2626)         // Roasted crimson (Error/Preparing/Busy)
+val StatusErrorBg = Color(0xFFFEE2E2)       // Soft crimson background
 
-val GahwaRedBg = Color(0xFFFEE2E2)
-val GahwaRedBorder = Color(0xFFFCA5A5)
-val GahwaRedText = Color(0xFFB91C1C)
+// Borders & Dividers
+val CardBorder = Color(0xFFDEC3A6)          // #DEC3A6 - Golden almond border
+val DividerLine = Color(0x1F5E2A12)         // Subtle coffee divider line
 
-val GahwaAmberBg = Color(0xFFFEF3C7)
-val GahwaAmberBorder = Color(0xFFFDE68A)
-val GahwaAmberText = Color(0xFFB45309)
+// Canvas Backgrounds
+val GahwaCanvasBg = Color(0xFFFFF8EF)       // #FFF8EF
+val GahwaBgDark = Color(0xFF5E2A12)         // #5E2A12
+val GahwaUploadedBg = Color(0xFFFFF8EF)     // #FFF8EF
+val GahwaBgMid = Color(0xFFF9E5CA)          // #F9E5CA
+val GahwaBgTop = Color(0xFFFFF8EF)          // #FFF8EF
 
+// Card Surfaces
+val GahwaCardDarkRoast = Color(0xFF5E2A12)  // #5E2A12
+val GahwaCardCaramel = Color(0xFFAF6332)    // #AF6332
+val GahwaCardCream = Color(0xFFF9E5CA)      // #F9E5CA
+val GahwaCardBg = Color(0xFFFFFFFF)         // Clean card background
+val GahwaCardMocha = Color(0xFFF9E5CA)      // #F9E5CA
+val GahwaCardInnerBg = Color(0xFFFAF2E8)    // Soft warm input container
+val GahwaCardHover = Color(0xFFF9E5CA)      // #F9E5CA
+val GahwaDialogBg = Color(0xFFFFFFFF)       // Clean dialog background
+val GahwaSurfaceBg = Color(0xFFFFF8EF)      // Warm cream surface
 
+// Solid Card & Input Borders
+val GahwaSolidCardBorder = Color(0xFFDEC3A6)// #DEC3A6 - Golden almond border
+val GahwaDarkCardBorder = Color(0x335E2A12) // Semi-transparent dark roast border
+
+// Accent Discs
+val GahwaCreamDisc = Color(0xFFF9E5CA)      // #F9E5CA
+val GahwaAmberDisc = Color(0xFFAF6332)      // #AF6332
+
+val GahwaGold = Color(0xFFAF6332)          // #AF6332
+val GahwaGoldLight = Color(0xFFD48B55)     // #D48B55
+val GahwaGoldDark = Color(0xFF8F471B)      // #8F471B
+val GahwaGoldPillBg = Color(0xFFF9E5CA)    // #F9E5CA
+
+// Typography Tokens
+val GahwaTextPrimary = Color(0xFF5E2A12)   // #5E2A12
+val GahwaTextSecondary = Color(0xFF7A4A2B) // #7A4A2B
+val GahwaTextMuted = Color(0xFFA67B5B)     // #A67B5B
+val GahwaTextDark = Color(0xFF230F06)      // #230F06
+
+val GahwaTitleOnBright = Color(0xFF5E2A12) // #5E2A12
+val GahwaSubtitleOnBright = Color(0xFF7A4A2B) // #7A4A2B
+
+val GahwaTitleOnDark = Color(0xFFFFF8EF)   // #FFF8EF
+val GahwaSubtitleOnDark = Color(0xFFF9E5CA)// #F9E5CA
+
+// Status Badges & Indicators
+val GahwaGreen = StatusSuccess
+val GahwaGreenBg = StatusSuccessBg
+val GahwaGreenBorder = Color(0x4D15803D)
+val GahwaGreenText = StatusSuccess
+
+val GahwaRedBg = StatusErrorBg
+val GahwaRedBorder = Color(0x4DDC2626)
+val GahwaRedText = StatusError
+
+val GahwaAmberBg = StatusWarningBg
+val GahwaAmberBorder = Color(0x4DB45309)
+val GahwaAmberText = StatusWarning

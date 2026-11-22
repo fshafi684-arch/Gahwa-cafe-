@@ -9,17 +9,21 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -83,6 +87,7 @@ import com.example.model.MenuItem
 import com.example.model.MenuItemStockProfit
 import com.example.model.ProfitSummary
 import com.example.ui.CafeViewModel
+import com.example.ui.theme.AdaptiveContainer
 import com.example.ui.theme.GahwaCardBg
 import com.example.ui.theme.GahwaCardInnerBg
 import com.example.ui.theme.GahwaDialogBg
@@ -96,6 +101,7 @@ import com.example.ui.theme.HbCaramel
 import com.example.ui.theme.HbDarkRoast
 import com.example.ui.theme.HbFrothWhite
 import com.example.ui.theme.HbWarmCream
+import com.example.ui.theme.ProvideSafeTextToolbar
 import kotlinx.coroutines.launch
 
 @Composable
@@ -149,11 +155,18 @@ fun StockAndProfitTabContent(
 
   var selectedSubTab by remember { mutableIntStateOf(0) } // 0: Menu Margins, 1: Raw Inventory, 2: Recipe Matrix
 
-  Column(
-    modifier = modifier
-      .fillMaxSize()
-      .padding(horizontal = 16.dp)
-  ) {
+  AdaptiveContainer(modifier = modifier.fillMaxSize()) { spec ->
+    Box(
+      modifier = Modifier.fillMaxSize(),
+      contentAlignment = Alignment.TopCenter
+    ) {
+      Column(
+        modifier = Modifier
+          .widthIn(max = 1120.dp)
+          .fillMaxWidth()
+          .fillMaxHeight()
+          .padding(horizontal = if (spec.isTabletOrWide) 24.dp else 16.dp)
+      ) {
     // 3-Way Sub-Navigation Tabs Row
     Row(
       modifier = Modifier
@@ -247,7 +260,10 @@ fun StockAndProfitTabContent(
 
     // 2. Financial & Inventory KPI Cards Grid
     item {
-      FinancialMetricsGrid(profitSummary = profitSummary)
+      FinancialMetricsGrid(
+        profitSummary = profitSummary,
+        isExpandedWidth = spec.isExpandedWidth
+      )
     }
 
     // 3. Search and Filter Bar
@@ -402,6 +418,39 @@ fun StockAndProfitTabContent(
           }
         }
       }
+    } else if (spec.isTabletOrWide) {
+      items(filteredItems.chunked(2), key = { row -> row.joinToString("-") { it.item.id } }) { rowItems ->
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Max),
+          horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+          rowItems.forEach { stockProfit ->
+            MenuItemStockCard(
+              stockProfit = stockProfit,
+              onQuickRestock = { addQty ->
+                viewModel.restockMenuItem(stockProfit.item.id, addQty)
+                scope.launch {
+                  snackbarHostState.showSnackbar("የ${stockProfit.item.name} ክምችት +$addQty ተጨምሯል!")
+                }
+              },
+              onToggleAvailability = {
+                viewModel.toggleMenuItemAvailability(stockProfit.item.id)
+              },
+              onEditStock = {
+                editingStockItem = stockProfit.item
+              },
+              modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+            )
+          }
+          if (rowItems.size == 1) {
+            Spacer(modifier = Modifier.weight(1f))
+          }
+        }
+      }
     } else {
       items(filteredItems, key = { it.item.id }) { stockProfit ->
         MenuItemStockCard(
@@ -463,8 +512,10 @@ fun StockAndProfitTabContent(
 
     item {
       Spacer(modifier = Modifier.height(40.dp))
-    }
   }
+  }
+  }
+    }
   }
   }
 }
@@ -589,186 +640,212 @@ private fun QuickStatMiniBadge(
 // -------------------------------------------------------------
 @Composable
 private fun FinancialMetricsGrid(
-  profitSummary: ProfitSummary
+  profitSummary: ProfitSummary,
+  isExpandedWidth: Boolean = false
 ) {
-  Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    // Row 1: Realized Gross Profit & Total Revenue
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(10.dp)
+  val card1: @Composable (Modifier) -> Unit = { cardModifier ->
+    Card(
+      shape = RoundedCornerShape(18.dp),
+      colors = CardDefaults.cardColors(containerColor = HbWarmCream),
+      border = BorderStroke(1.dp, GahwaSolidCardBorder),
+      modifier = cardModifier
     ) {
-      // Card 1: Gross Profit
-      Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = HbWarmCream),
-        border = BorderStroke(1.dp, GahwaSolidCardBorder),
-        modifier = Modifier.weight(1f)
-      ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+      Column(modifier = Modifier.padding(14.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text(
+            text = "የተገኘ ጠቅላላ ትርፍ",
+            color = GahwaTextPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+          )
+          Box(
+            modifier = Modifier
+              .clip(RoundedCornerShape(8.dp))
+              .background(Color(0xFFDCFCE7))
+              .padding(horizontal = 6.dp, vertical = 2.dp)
           ) {
             Text(
-              text = "የተገኘ ጠቅላላ ትርፍ",
-              color = GahwaTextPrimary,
-              fontSize = 12.sp,
-              fontWeight = FontWeight.Bold
-            )
-            Box(
-              modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFFDCFCE7))
-                .padding(horizontal = 6.dp, vertical = 2.dp)
-            ) {
-              Text(
-                text = "+${String.format(java.util.Locale.US, "%.1f", profitSummary.profitMarginPercent)}%",
-                color = Color(0xFF15803D),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.ExtraBold
-              )
-            }
-          }
-
-          Spacer(modifier = Modifier.height(8.dp))
-
-          Text(
-            text = "${profitSummary.grossProfit.toInt()} ETB",
-            color = Color(0xFF15803D),
-            fontSize = 20.sp,
-            fontWeight = FontWeight.ExtraBold
-          )
-
-          Spacer(modifier = Modifier.height(4.dp))
-
-          Text(
-            text = "የትርፍ ምጣኔ ከሽያጭ ገቢ",
-            color = GahwaTextMuted,
-            fontSize = 11.sp
-          )
-        }
-      }
-
-      // Card 2: Revenue vs Cost of Goods
-      Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = HbWarmCream),
-        border = BorderStroke(1.dp, GahwaSolidCardBorder),
-        modifier = Modifier.weight(1f)
-      ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Text(
-              text = "የሽያጭ ገቢ",
-              color = GahwaTextPrimary,
-              fontSize = 12.sp,
-              fontWeight = FontWeight.Bold
-            )
-            Icon(
-              imageVector = Icons.Default.Payments,
-              contentDescription = null,
-              tint = HbCaramel,
-              modifier = Modifier.size(18.dp)
+              text = "+${String.format(java.util.Locale.US, "%.1f", profitSummary.profitMarginPercent)}%",
+              color = Color(0xFF15803D),
+              fontSize = 11.sp,
+              fontWeight = FontWeight.ExtraBold
             )
           }
-
-          Spacer(modifier = Modifier.height(8.dp))
-
-          Text(
-            text = "${profitSummary.totalRevenue.toInt()} ETB",
-            color = HbDarkRoast,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.ExtraBold
-          )
-
-          Spacer(modifier = Modifier.height(4.dp))
-
-          Text(
-            text = "ወጪ (COGS): ${profitSummary.totalCostOfGoodsSold.toInt()} ETB",
-            color = Color(0xFFB91C1C),
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium
-          )
         }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Text(
+          text = "${profitSummary.grossProfit.toInt()} ETB",
+          color = Color(0xFF15803D),
+          fontSize = 20.sp,
+          fontWeight = FontWeight.ExtraBold
+        )
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Text(
+          text = "የትርፍ ምጣኔ ከሽያጭ ገቢ",
+          color = GahwaTextMuted,
+          fontSize = 11.sp
+        )
       }
     }
+  }
 
-    // Row 2: Current Inventory Valuation & Potential Revenue
+  val card2: @Composable (Modifier) -> Unit = { cardModifier ->
+    Card(
+      shape = RoundedCornerShape(18.dp),
+      colors = CardDefaults.cardColors(containerColor = HbWarmCream),
+      border = BorderStroke(1.dp, GahwaSolidCardBorder),
+      modifier = cardModifier
+    ) {
+      Column(modifier = Modifier.padding(14.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text(
+            text = "የሽያጭ ገቢ",
+            color = GahwaTextPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+          )
+          Icon(
+            imageVector = Icons.Default.Payments,
+            contentDescription = null,
+            tint = HbCaramel,
+            modifier = Modifier.size(18.dp)
+          )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Text(
+          text = "${profitSummary.totalRevenue.toInt()} ETB",
+          color = HbDarkRoast,
+          fontSize = 20.sp,
+          fontWeight = FontWeight.ExtraBold
+        )
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Text(
+          text = "ወጪ (COGS): ${profitSummary.totalCostOfGoodsSold.toInt()} ETB",
+          color = Color(0xFFB91C1C),
+          fontSize = 11.sp,
+          fontWeight = FontWeight.Medium
+        )
+      }
+    }
+  }
+
+  val card3: @Composable (Modifier) -> Unit = { cardModifier ->
+    Card(
+      shape = RoundedCornerShape(18.dp),
+      colors = CardDefaults.cardColors(containerColor = HbWarmCream),
+      border = BorderStroke(1.dp, GahwaSolidCardBorder),
+      modifier = cardModifier
+    ) {
+      Column(modifier = Modifier.padding(14.dp)) {
+        Text(
+          text = "በክምችት ያለ ሀብት (በወጪ)",
+          color = GahwaTextPrimary,
+          fontSize = 12.sp,
+          fontWeight = FontWeight.Bold
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Text(
+          text = "${profitSummary.totalInventoryValue.toInt()} ETB",
+          color = HbCaramel,
+          fontSize = 18.sp,
+          fontWeight = FontWeight.ExtraBold
+        )
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Text(
+          text = "የሚጠበቅ ትርፍ: +${profitSummary.potentialInventoryProfit.toInt()} ETB",
+          color = GahwaTextMuted,
+          fontSize = 11.sp
+        )
+      }
+    }
+  }
+
+  val card4: @Composable (Modifier) -> Unit = { cardModifier ->
+    Card(
+      shape = RoundedCornerShape(18.dp),
+      colors = CardDefaults.cardColors(containerColor = HbWarmCream),
+      border = BorderStroke(1.dp, GahwaSolidCardBorder),
+      modifier = cardModifier
+    ) {
+      Column(modifier = Modifier.padding(14.dp)) {
+        Text(
+          text = "የሙሉ ክምችት የመሸጫ ዋጋ",
+          color = GahwaTextPrimary,
+          fontSize = 12.sp,
+          fontWeight = FontWeight.Bold
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Text(
+          text = "${profitSummary.potentialInventoryRevenue.toInt()} ETB",
+          color = HbDarkRoast,
+          fontSize = 18.sp,
+          fontWeight = FontWeight.ExtraBold
+        )
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Text(
+          text = "ጠቅላላ የተሸጡ: ${profitSummary.totalItemsSold} ዕቃዎች",
+          color = GahwaTextMuted,
+          fontSize = 11.sp
+        )
+      }
+    }
+  }
+
+  if (isExpandedWidth) {
     Row(
-      modifier = Modifier.fillMaxWidth(),
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(IntrinsicSize.Max),
       horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-      // Card 3: Inventory Valuation
-      Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = HbWarmCream),
-        border = BorderStroke(1.dp, GahwaSolidCardBorder),
-        modifier = Modifier.weight(1f)
+      card1(Modifier.weight(1f).fillMaxHeight())
+      card2(Modifier.weight(1f).fillMaxHeight())
+      card3(Modifier.weight(1f).fillMaxHeight())
+      card4(Modifier.weight(1f).fillMaxHeight())
+    }
+  } else {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(IntrinsicSize.Max),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
       ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-          Text(
-            text = "በክምችት ያለ ሀብት (በወጪ)",
-            color = GahwaTextPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold
-          )
-
-          Spacer(modifier = Modifier.height(8.dp))
-
-          Text(
-            text = "${profitSummary.totalInventoryValue.toInt()} ETB",
-            color = HbCaramel,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.ExtraBold
-          )
-
-          Spacer(modifier = Modifier.height(4.dp))
-
-          Text(
-            text = "የሚጠበቅ ትርፍ: +${profitSummary.potentialInventoryProfit.toInt()} ETB",
-            color = GahwaTextMuted,
-            fontSize = 11.sp
-          )
-        }
+        card1(Modifier.weight(1f).fillMaxHeight())
+        card2(Modifier.weight(1f).fillMaxHeight())
       }
-
-      // Card 4: Potential Full Sales Value
-      Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = HbWarmCream),
-        border = BorderStroke(1.dp, GahwaSolidCardBorder),
-        modifier = Modifier.weight(1f)
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(IntrinsicSize.Max),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
       ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-          Text(
-            text = "የሙሉ ክምችት የመሸጫ ዋጋ",
-            color = GahwaTextPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold
-          )
-
-          Spacer(modifier = Modifier.height(8.dp))
-
-          Text(
-            text = "${profitSummary.potentialInventoryRevenue.toInt()} ETB",
-            color = HbDarkRoast,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.ExtraBold
-          )
-
-          Spacer(modifier = Modifier.height(4.dp))
-
-          Text(
-            text = "ጠቅላላ የተሸጡ: ${profitSummary.totalItemsSold} ዕቃዎች",
-            color = GahwaTextMuted,
-            fontSize = 11.sp
-          )
-        }
+        card3(Modifier.weight(1f).fillMaxHeight())
+        card4(Modifier.weight(1f).fillMaxHeight())
       }
     }
   }
@@ -782,7 +859,8 @@ private fun MenuItemStockCard(
   stockProfit: MenuItemStockProfit,
   onQuickRestock: (Int) -> Unit,
   onToggleAvailability: () -> Unit,
-  onEditStock: () -> Unit
+  onEditStock: () -> Unit,
+  modifier: Modifier = Modifier
 ) {
   val item = stockProfit.item
 
@@ -808,7 +886,7 @@ private fun MenuItemStockCard(
       1.dp,
       if (item.isOutOfStock) Color(0xFFFCA5A5) else if (item.isLowStock) Color(0xFFFCD34D) else GahwaSolidCardBorder
     ),
-    modifier = Modifier
+    modifier = modifier
       .fillMaxWidth()
       .testTag("stock_item_${item.id}")
   ) {
@@ -1130,9 +1208,12 @@ private fun ManageStockAndCostDialog(
       }
     },
     text = {
+      ProvideSafeTextToolbar {
       Column(
         verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
       ) {
         // Stock Count with Incrementor
         Card(
@@ -1319,6 +1400,7 @@ private fun ManageStockAndCostDialog(
             )
           )
         }
+      }
       }
     },
     confirmButton = {

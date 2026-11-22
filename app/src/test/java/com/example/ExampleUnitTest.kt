@@ -15,7 +15,15 @@ class ExampleUnitTest {
   fun testNoSampleRecordsByDefault() = runBlocking {
     val repository = CafeRepository()
     val orders = repository.orders.first()
+    val waiters = repository.waiters.first()
+    val cashiers = repository.cashiers.first()
+    val deposits = repository.bankDeposits.first()
+    val accounts = repository.registeredAccounts.first()
     assertEquals("Must not have any sample orders by default", 0, orders.size)
+    assertEquals("Must not have any sample waiters by default", 0, waiters.size)
+    assertEquals("Must not have any sample cashiers by default", 0, cashiers.size)
+    assertEquals("Must not have any sample bank deposits by default", 0, deposits.size)
+    assertEquals("Must not have any sample registered accounts by default", 0, accounts.size)
   }
 
   @Test
@@ -133,5 +141,61 @@ class ExampleUnitTest {
 
     viewModel.updateOrderStatus(order.id, OrderStatus.SERVED)
     assertEquals(OrderStatus.SERVED, viewModel.orders.value.first().status)
+  }
+
+  @Test
+  fun testStrictRegisteredStaffLoginAndApprovalGate() = runBlocking {
+    val repository = CafeRepository()
+
+    // 1. Unregistered email, name, or phone must NEVER be allowed to sign in
+    assertTrue("Unregistered email must fail", repository.authenticateUser("stranger@cafe.com", "1111").isFailure)
+    assertTrue("Unregistered name must fail", repository.authenticateUser("Random Stranger", "1111").isFailure)
+    assertTrue("Unregistered phone must fail", repository.authenticateUser("0911001111", "1111").isFailure)
+    assertEquals("No account should be auto-created on failed login", 0, repository.registeredAccounts.value.size)
+
+    // 2. Missing-email (phone-only) registration must fail because both phone & email are required
+    val phoneOnlyFail = repository.registerUser(
+      fullName = "Phone Only",
+      email = "0911001111",
+      role = "Waitstaff / አስተናጋጅ",
+      pin = "1111",
+      phone = "0911001111"
+    )
+    assertTrue("Phone-only registration must fail", phoneOnlyFail.isFailure)
+
+    // 3. Register a real waiter with BOTH phone and email + password -> defaults to pending
+    val regResult = repository.registerUser(
+      fullName = "Abebe Kebede",
+      email = "abebe@gahwacafe.com",
+      role = "Waitstaff / አስተናጋጅ",
+      pin = "4321",
+      phone = "0911001111"
+    )
+    assertTrue("Regular waiter registration should succeed", regResult.isSuccess)
+    assertEquals(com.example.model.APPROVAL_STATUS_PENDING, regResult.getOrNull()?.approvalStatus)
+
+    // 4. Before Manager approval, login fails with Waiting for Admin Approval
+    val pendingLogin = repository.authenticateUser("abebe@gahwacafe.com", "4321")
+    assertTrue("Pending user login must be blocked", pendingLogin.isFailure)
+    assertEquals(com.example.model.MSG_WAITING_FOR_ADMIN_APPROVAL, pendingLogin.exceptionOrNull()?.message)
+
+    // 5. Manager toggles status to 'approved'
+    val account = repository.registeredAccounts.value.first { it.email == "abebe@gahwacafe.com" }
+    assertTrue(repository.setUserApprovalStatus(account.id, com.example.model.APPROVAL_STATUS_APPROVED).isSuccess)
+
+    // 6. Blank PIN, backdoor PINs, or wrong PIN still fail
+    assertTrue("Blank PIN must fail", repository.authenticateUser("abebe@gahwacafe.com", "").isFailure)
+    assertTrue("Backdoor PIN 8888 must fail", repository.authenticateUser("abebe@gahwacafe.com", "8888").isFailure)
+    assertTrue("Backdoor PIN 2026 must fail", repository.authenticateUser("abebe@gahwacafe.com", "2026").isFailure)
+    assertTrue("Wrong PIN must fail", repository.authenticateUser("0911001111", "9999").isFailure)
+
+    // 7. Approved staff signs in cleanly with EITHER registered email OR registered phone + password
+    val emailLogin = repository.authenticateUser("abebe@gahwacafe.com", "4321")
+    assertTrue("Approved waiter should sign in with email and PIN", emailLogin.isSuccess)
+    assertEquals("Abebe Kebede", emailLogin.getOrNull()?.fullName)
+
+    val phoneLogin = repository.authenticateUser("0911001111", "4321")
+    assertTrue("Approved waiter should sign in with phone and PIN", phoneLogin.isSuccess)
+    assertEquals("Abebe Kebede", phoneLogin.getOrNull()?.fullName)
   }
 }

@@ -1,0 +1,98 @@
+{
+  "entities": {
+    "AppDevice": {
+      "title": "App Device License",
+      "description": "Tracks 14-day trial status and Firebase Console remote activation (isAllowed) per installed device",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "description": "Unique deterministic device ID e.g. DEV-8F92A" },
+        "userId": { "type": "string", "description": "Firebase Auth UID of the cafe user device" },
+        "cafeName": { "type": "string", "description": "Optional customer or cafe identifier" },
+        "status": { "type": "string", "enum": ["TRIAL", "LOCKED", "ACTIVATED"] },
+        "plan": { "type": "string", "enum": ["TRIAL_14D", "LIFETIME"] },
+        "isAllowed": { "type": "boolean", "description": "Managed by owner in Firebase Console; changing false -> true unlocks lifetime access" },
+        "trialStartMs": { "type": "integer", "description": "Epoch milliseconds of initial trial start" },
+        "daysElapsed": { "type": "integer", "description": "Number of days elapsed in trial" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update (FieldValue.serverTimestamp())" },
+        "activatedAt": { "type": "string", "format": "date-time", "description": "Optional timestamp when lifetime access was allowed" }
+      },
+      "required": ["deviceId", "userId", "status", "plan", "isAllowed", "trialStartMs", "daysElapsed", "createdAt", "updatedAt"]
+    },
+    "CafeOrder": {
+      "title": "Cafe Order",
+      "description": "Represents a restaurant or cafe food/beverage order",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique order ID" },
+        "orderNumber": { "type": "integer", "description": "Daily sequential order number" },
+        "tableNumber": { "type": "integer", "description": "Table number" },
+        "tableLocation": { "type": "string", "description": "Room/table location" },
+        "waiterName": { "type": "string", "description": "Name of waitstaff" },
+        "status": { "type": "string", "enum": ["PREPARING", "READY", "SERVED"] },
+        "totalAmount": { "type": "number", "description": "Total order amount" },
+        "totalSalePrice": { "type": "number", "description": "Total order sale price" },
+        "isTakeaway": { "type": "boolean", "description": "Takeaway flag" },
+        "paymentStatus": { "type": "string", "enum": ["PENDING", "PAID"] },
+        "paymentMethod": { "type": "string" },
+        "timestamp": { "type": "integer" },
+        "userId": { "type": "string", "description": "UID of author/staff" }
+      },
+      "required": ["id", "status", "totalAmount", "userId"]
+    },
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Authenticated staff user profile with Firestore approvalStatus gate",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "role": { "type": "string" },
+        "userId": { "type": "string" },
+        "isManager": { "type": "boolean" },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fullName", "email", "phone", "userId", "isManager", "approvalStatus", "createdAt", "updatedAt"]
+    },
+    "StaffAccount": {
+      "title": "Staff Account Approval Record",
+      "description": "Registered cafe staff member record and Manager approval toggle status",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "staffUid": { "type": "string" },
+        "fullName": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "role": { "type": "string" },
+        "isManager": { "type": "boolean" },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "fullName", "email", "phone", "role", "isManager", "approvalStatus", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/app_devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/AppDevice" },
+      "description": "Per-device 14-day trial registration and Firebase Console isAllowed lifetime unlock flag"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Staff user profile with pending/approved status"
+    },
+    "/staff_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/StaffAccount" },
+      "description": "Staff accounts managed and approved/revoked by the Manager"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/CafeOrder" },
+      "description": "Real-time orders queue scoped by cafe userId"
+    }
+  }
+}

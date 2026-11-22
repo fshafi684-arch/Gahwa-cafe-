@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.util.Log
 import androidx.room.withTransaction
 import com.example.data.local.CafeDatabase
 import com.example.data.local.InventoryDao
@@ -9,10 +10,17 @@ import com.example.data.local.OrderDao
 import com.example.data.local.OrderEntity
 import com.example.data.local.RecipeDao
 import com.example.data.local.RecipeEntity
+import com.example.data.local.UserDao
+import com.example.data.local.UserEntity
+import com.example.data.local.CafeTableDao
+import com.example.data.local.CafeTableEntity
+import com.example.model.APPROVAL_STATUS_APPROVED
+import com.example.model.APPROVAL_STATUS_PENDING
+import com.example.model.CloudSyncStatus
+import com.example.model.MSG_WAITING_FOR_ADMIN_APPROVAL
+import com.example.model.RegisteredStaffAccount
+import com.example.model.UserProfile
 import com.example.data.sync.NetworkConnectivityMonitor
-import com.example.data.wifi.WifiSyncRole
-import com.example.data.wifi.WifiSyncService
-import com.example.data.wifi.WifiSyncState
 import com.example.model.CafeOrder
 import com.example.model.CafeTable
 import com.example.model.HistoricalServedSection
@@ -44,17 +52,29 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-class CafeRepository(
-  private val firebaseSync: FirebaseSyncService = FirebaseSyncService(),
-  private val wifiSync: WifiSyncService = WifiSyncService()
-) {
+class CafeRepository {
 
   private var cafeDatabase: CafeDatabase? = null
   private var orderDao: OrderDao? = null
   private var inventoryDao: InventoryDao? = null
   private var recipeDao: RecipeDao? = null
+  private var userDao: UserDao? = null
+  private var tableDao: CafeTableDao? = null
+  private var firebaseSync: FirebaseSyncService? = null
   private val repoScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
   private var networkMonitor: NetworkConnectivityMonitor? = null
+
+  private val _users = MutableStateFlow<List<UserProfile>>(emptyList())
+  val users: StateFlow<List<UserProfile>> = _users.asStateFlow()
+
+  private val _registeredAccounts = MutableStateFlow<List<RegisteredStaffAccount>>(emptyList())
+  val registeredAccounts: StateFlow<List<RegisteredStaffAccount>> = _registeredAccounts.asStateFlow()
+
+  private val _hasRegisteredManager = MutableStateFlow(false)
+  val hasRegisteredManager: StateFlow<Boolean> = _hasRegisteredManager.asStateFlow()
+
+  private val _passwordResetRequests = MutableStateFlow<Set<String>>(emptySet())
+  val passwordResetRequests: StateFlow<Set<String>> = _passwordResetRequests.asStateFlow()
 
   private val _inventory = MutableStateFlow<List<InventoryItem>>(emptyList())
   val inventory: StateFlow<List<InventoryItem>> = _inventory.asStateFlow()
@@ -83,12 +103,47 @@ class CafeRepository(
     inventoryDao = invDao
     val recDao = db.recipeDao()
     recipeDao = recDao
+    val uDao = db.userDao()
+    userDao = uDao
+    val tDao = db.tableDao()
+    tableDao = tDao
 
-    // Listen to real-time remote socket low stock alarms
-    wifiSync.onRemoteLowStockAlert = { alert ->
-      _realtimeLowStockAlerts.tryEmit(alert)
-      _activeLowStockAlerts.update { list ->
-        listOf(alert) + list.filterNot { it.itemName == alert.itemName }
+    initFirebase(context)
+
+    // Commercial production release: no pre-seeded sample staff accounts.
+    // Users and the single allowed Manager register directly in the app.
+    repoScope.launch {
+      refreshUsersList()
+    }
+
+    // Seed/Load table states in the database
+    repoScope.launch {
+      val savedTables = tDao.getAllTables()
+      if (savedTables.isEmpty()) {
+        val initialEntities = _tables.value.map { table ->
+          CafeTableEntity(
+            id = table.id,
+            number = table.number,
+            room = table.room,
+            isOccupied = table.isOccupied,
+            cleanliness = table.cleanliness.name,
+            assignedWaiter = table.assignedWaiter,
+            activeOrderId = table.activeOrderId
+          )
+        }
+        tDao.insertTables(initialEntities)
+      } else {
+        _tables.value = savedTables.map { entity ->
+          CafeTable(
+            id = entity.id,
+            number = entity.number,
+            room = entity.room,
+            isOccupied = entity.isOccupied,
+            cleanliness = try { TableCleanliness.valueOf(entity.cleanliness) } catch (e: Exception) { TableCleanliness.CLEAN },
+            assignedWaiter = entity.assignedWaiter,
+            activeOrderId = entity.activeOrderId
+          )
+        }
       }
     }
 
@@ -215,20 +270,7 @@ class CafeRepository(
         val domainList = invEntities.map { it.toDomain() }
         _inventory.value = domainList
         // Update active low-stock alerts
-        val lowStockAlerts = domainList.filter { it.isLowStock || it.isOutOfStock }.map {
-          LowStockAlert(
-            itemName = it.itemName,
-            currentStock = it.currentStock,
-            threshold = it.lowStockThreshold,
-            unit = it.unit
-          )
-        }
-        _activeLowStockAlerts.update { current ->
-          val currentIds = current.associateBy { it.itemName }
-          lowStockAlerts.map { newAlert ->
-            currentIds[newAlert.itemName] ?: newAlert
-          }
-        }
+        refreshActiveLowStockAlerts(domainList, _menuItems.value)
       }
     }
 
@@ -240,100 +282,74 @@ class CafeRepository(
     }
   }
 
-  val syncStatus: StateFlow<CloudSyncStatus> = firebaseSync.syncStatus
-  val syncMessage: StateFlow<String> = firebaseSync.syncMessage
-  val lastSyncedTime: StateFlow<Long?> = firebaseSync.lastSyncedTime
+  private val _syncStatus = MutableStateFlow(CloudSyncStatus.LOCAL_ONLY)
+  val syncStatus: StateFlow<CloudSyncStatus> = _syncStatus.asStateFlow()
 
-  val wifiSyncState: StateFlow<WifiSyncState> = wifiSync.syncState
+  private val _syncMessage = MutableStateFlow("Local Database Active (Offline Mode)")
+  val syncMessage: StateFlow<String> = _syncMessage.asStateFlow()
 
-  init {
-    wifiSync.getOrdersProvider = { _orders.value }
-    wifiSync.getTablesProvider = { _tables.value }
-    wifiSync.getWaitersProvider = { _waiters.value }
-    wifiSync.getMenuProvider = { _menuItems.value }
+  private val _lastSyncedTime = MutableStateFlow<Long?>(null)
+  val lastSyncedTime: StateFlow<Long?> = _lastSyncedTime.asStateFlow()
 
-    wifiSync.onRemoteOrderReceived = { order ->
-      _orders.update { current ->
-        if (current.none { it.id == order.id }) {
-          listOf(order) + current
+  private val _connectedProjectId = MutableStateFlow<String?>(null)
+  val connectedProjectId: StateFlow<String?> = _connectedProjectId.asStateFlow()
+
+  private val _dismissedLowStockNames = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+  private fun refreshActiveLowStockAlerts(
+    inventoryList: List<InventoryItem> = _inventory.value,
+    menuList: List<MenuItem> = _menuItems.value
+  ) {
+    val combined = mutableListOf<LowStockAlert>()
+    val seenNames = mutableSetOf<String>()
+
+    inventoryList.filter { it.isLowStock || it.isOutOfStock }.forEach { inv ->
+      if (inv.itemName !in _dismissedLowStockNames && seenNames.add(inv.itemName)) {
+        combined.add(
+          LowStockAlert(
+            itemName = inv.itemName,
+            currentStock = inv.currentStock,
+            threshold = inv.lowStockThreshold,
+            unit = inv.unit
+          )
+        )
+      }
+    }
+
+    menuList.filter { it.isLowStock || it.isOutOfStock }.forEach { menu ->
+      if (menu.name !in _dismissedLowStockNames && seenNames.add(menu.name)) {
+        combined.add(
+          LowStockAlert(
+            itemName = menu.name,
+            currentStock = menu.stockQuantity.toDouble(),
+            threshold = menu.lowStockThreshold.toDouble(),
+            unit = "pcs"
+          )
+        )
+      }
+    }
+
+    inventoryList.filter { !it.isLowStock && !it.isOutOfStock }.forEach {
+      _dismissedLowStockNames.remove(it.itemName)
+    }
+    menuList.filter { !it.trackStock || (!it.isLowStock && !it.isOutOfStock) }.forEach {
+      _dismissedLowStockNames.remove(it.name)
+    }
+
+    _activeLowStockAlerts.update { current ->
+      val currentIds = current.associateBy { it.itemName }
+      combined.map { next ->
+        val existing = currentIds[next.itemName]
+        if (existing != null && existing.currentStock == next.currentStock && existing.threshold == next.threshold) {
+          existing
         } else {
-          current.map { if (it.id == order.id) order else it }
+          next
         }
-      }
-      orderDao?.let { dao ->
-        repoScope.launch {
-          dao.insertOrder(OrderEntity.fromDomainModel(order))
-        }
-      }
-      _tables.update { tableList ->
-        tableList.map { table ->
-          if (table.number == order.tableNumber && table.room == order.tableLocation) {
-            table.copy(
-              isOccupied = order.status != OrderStatus.SERVED,
-              assignedWaiter = order.waiterName,
-              activeOrderId = if (order.status != OrderStatus.SERVED) order.id else null
-            )
-          } else {
-            table
-          }
-        }
-      }
-    }
-
-    wifiSync.onRemoteOrderStatusUpdated = { orderId, newStatus ->
-      updateOrderStatusInternal(orderId, newStatus, syncWifi = false)
-    }
-
-    wifiSync.onRemoteTableUpdated = { table ->
-      _tables.update { list ->
-        list.map { if (it.number == table.number && it.room == table.room) table else it }
-      }
-    }
-
-    wifiSync.onRemoteFullSyncReceived = { orders, tables, remoteWaiters, menu ->
-      if (orders.isNotEmpty()) {
-        orderDao?.let { dao ->
-          repoScope.launch {
-            dao.insertOrders(orders.map { OrderEntity.fromDomainModel(it) })
-          }
-        }
-        _orders.update { current ->
-          val currentIds = current.associateBy { it.id }
-          val merged = orders.map { remote ->
-            currentIds[remote.id]?.let { local ->
-              if (local.status == OrderStatus.SERVED) local else remote
-            } ?: remote
-          }
-          val remoteIds = orders.map { it.id }.toSet()
-          val unsyncedLocal = current.filter { it.id !in remoteIds }
-          (unsyncedLocal + merged).distinctBy { it.id }.sortedByDescending { it.orderNumber }
-        }
-      }
-      if (tables.isNotEmpty()) {
-        _tables.value = tables
-      }
-      if (remoteWaiters.isNotEmpty()) {
-        _waiters.update { currentList ->
-          currentList.map { local ->
-            val remote = remoteWaiters.find { it.id == local.id || it.name == local.name }
-            if (remote != null) {
-              local.copy(
-                ordersServedToday = maxOf(local.ordersServedToday, remote.ordersServedToday),
-                revenueGenerated = maxOf(local.revenueGenerated, remote.revenueGenerated),
-                isStarOfTheDay = local.isStarOfTheDay || remote.isStarOfTheDay,
-                isRecognized = local.isRecognized || remote.isRecognized
-              )
-            } else {
-              local
-            }
-          }
-        }
-      }
-      if (menu.isNotEmpty() && menu.size >= _menuItems.value.size) {
-        _menuItems.value = menu
       }
     }
   }
+
+
 
   // 71 Menu Catalog items matching the official menu and prices
   private val _menuItems = MutableStateFlow(
@@ -422,84 +438,31 @@ class CafeRepository(
   )
   val menuItems: StateFlow<List<MenuItem>> = _menuItems.asStateFlow()
 
+  init {
+    refreshActiveLowStockAlerts()
+  }
+
   // Live Orders queue - starts clean with no sample orders
   private val _orders = MutableStateFlow<List<CafeOrder>>(emptyList())
   val orders: StateFlow<List<CafeOrder>> = _orders.asStateFlow()
 
-  // Waiters:
-  // Zehara (ዛህራ) ውስጥ
-  // Jamila (ጀሚላ) ውጪ
-  // Yacin (ያሲን) ውጪ
-  private val _waiters = MutableStateFlow(
-    listOf(
-      WaiterProfile(
-        id = "w_zehara",
-        name = "Zehara (ዛህራ)",
-        initial = "ዛ",
-        section = "ውስጥ",
-        pin = "1111",
-        ordersServedToday = 0,
-        revenueGenerated = 0.0,
-        isStarOfTheDay = false,
-        isRecognized = false
-      ),
-      WaiterProfile(
-        id = "w_jamila",
-        name = "Jamila (ጀሚላ)",
-        initial = "ጀ",
-        section = "ውጪ",
-        pin = "2222",
-        ordersServedToday = 0,
-        revenueGenerated = 0.0,
-        isStarOfTheDay = false,
-        isRecognized = false
-      ),
-      WaiterProfile(
-        id = "w_yacin",
-        name = "Yacin (ያሲን)",
-        initial = "ያ",
-        section = "ውጪ",
-        pin = "3333",
-        ordersServedToday = 0,
-        revenueGenerated = 0.0,
-        isStarOfTheDay = false,
-        isRecognized = false
-      )
-    )
-  )
+  // Registered waiters populated dynamically as real waitstaff sign up or are added by Manager
+  private val _waiters = MutableStateFlow<List<WaiterProfile>>(emptyList())
   val waiters: StateFlow<List<WaiterProfile>> = _waiters.asStateFlow()
 
-  // Cashiers
-  private val _cashiers = MutableStateFlow(
-    listOf(
-      CashierProfile(id = "c_sara", name = "Sara (ሳራ - ዋና ካሼር)", role = "ዋና ካሼር (Head Cashier)"),
-      CashierProfile(id = "c_helen", name = "Helen (ሄለን)", role = "ካሼር (Cashier)")
-    )
-  )
+  // Registered cashiers populated dynamically from registered accounts
+  private val _cashiers = MutableStateFlow<List<CashierProfile>>(emptyList())
   val cashiers: StateFlow<List<CashierProfile>> = _cashiers.asStateFlow()
 
-  private val _selectedCashier = MutableStateFlow<CashierProfile>(_cashiers.value.first())
-  val selectedCashier: StateFlow<CashierProfile> = _selectedCashier.asStateFlow()
+  private val _selectedCashier = MutableStateFlow<CashierProfile?>(null)
+  val selectedCashier: StateFlow<CashierProfile?> = _selectedCashier.asStateFlow()
 
-  fun setSelectedCashier(cashier: CashierProfile) {
+  fun setSelectedCashier(cashier: CashierProfile?) {
     _selectedCashier.value = cashier
   }
 
-  // Bank Deposits (Cash transferred to Bank)
-  private val _bankDeposits = MutableStateFlow<List<BankDepositRecord>>(
-    listOf(
-      BankDepositRecord(
-        id = "dep_init_1",
-        timestamp = System.currentTimeMillis() - 14400_000,
-        amount = 3200.0,
-        bankName = "CBE (የኢትዮጵያ ንግድ ባንክ)",
-        accountNumber = "100029384812",
-        referenceNumber = "CBE-DEP-84192",
-        cashierName = "Sara (ሳራ - ዋና ካሼር)",
-        note = "የጠዋት ሽያጭ ጥሬ ገንዘብ ገቢ (Morning Cashier Shift Deposit)"
-      )
-    )
-  )
+  // Bank Deposits (Cash transferred to Bank) - starts clean with zero sample records
+  private val _bankDeposits = MutableStateFlow<List<BankDepositRecord>>(emptyList())
   val bankDeposits: StateFlow<List<BankDepositRecord>> = _bankDeposits.asStateFlow()
 
   fun recordBankDeposit(
@@ -560,128 +523,236 @@ class CafeRepository(
 
   private var nextOrderNumber = 101
 
-  val connectedProjectId: StateFlow<String?> = firebaseSync.connectedProjectId
+  fun wipeAndResetAllData(context: Context) {
+    repoScope.launch {
+      // 1. Clear database tables
+      orderDao?.clearAllOrders()
+      userDao?.clearAllUsers()
+      tableDao?.clearAllTables()
+      inventoryDao?.clearAll()
+      recipeDao?.clearAll()
 
-  fun initFirebase(context: Context) {
-    firebaseSync.initialize(context)
-    if (firebaseSync.syncStatus.value == CloudSyncStatus.CONNECTED) {
-      firebaseSync.observeRemoteOrders { remoteOrders ->
-        val remoteMap = remoteOrders.associateBy { it.id }
-        val merged = remoteOrders + _orders.value.filter { it.id !in remoteMap }
-        _orders.value = merged.sortedByDescending { it.timestamp }
-        orderDao?.let { dao ->
-          repoScope.launch {
-            dao.insertOrders(remoteOrders.map { OrderEntity.fromDomainModel(it, isSynced = true, syncPending = false) })
-          }
-        }
-      }
-      firebaseSync.observeRemoteTables { remoteTables ->
-        val remoteMap = remoteTables.associateBy { it.id }
-        _tables.update { currentList ->
-          currentList.map { table ->
-            remoteMap[table.id] ?: table
-          }
-        }
-      }
-      // Trigger sync of any pending cached orders created while offline
-      syncPendingOrdersToCloud()
+      // 2. Clear in-memory state
+      _orders.value = emptyList()
+      _activeLowStockAlerts.value = emptyList()
+      _bankDeposits.value = emptyList()
+      _shiftReconciliations.value = emptyMap()
+      _waiters.value = emptyList()
+      _cashiers.value = emptyList()
+      _selectedCashier.value = null
+      _users.value = emptyList()
+      _registeredAccounts.value = emptyList()
+      _hasRegisteredManager.value = false
+      _passwordResetRequests.value = emptySet()
+
+      // 3. Clear app session/data SharedPreferences (intentionally preserving gahwa_license_vault)
+      context.getSharedPreferences("gahwa_auth_session", Context.MODE_PRIVATE).edit().clear().apply()
+      context.getSharedPreferences("gahwa_security_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+      context.getSharedPreferences("gahwa_firebase_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+      context.getSharedPreferences("gahwa_cafe_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+
+      // 4. Re-initialize tables & inventory cleanly
+      initDatabase(context)
     }
   }
 
-  fun connectFirebaseWithConfig(
-    context: Context,
-    projectId: String,
-    apiKey: String,
-    appId: String,
-    onResult: (Boolean, String) -> Unit
-  ) {
-    firebaseSync.connectWithConfig(context, projectId, apiKey, appId) { success, msg ->
-      if (success) {
-        firebaseSync.observeRemoteOrders { remoteOrders ->
-          val remoteMap = remoteOrders.associateBy { it.id }
-          val merged = remoteOrders + _orders.value.filter { it.id !in remoteMap }
-          _orders.value = merged.sortedByDescending { it.timestamp }
-          orderDao?.let { dao ->
-            repoScope.launch {
-              dao.insertOrders(remoteOrders.map { OrderEntity.fromDomainModel(it, isSynced = true, syncPending = false) })
+  fun initFirebase(context: Context) {
+    if (firebaseSync == null) {
+      try {
+        val service = FirebaseSyncService(context)
+        firebaseSync = service
+        repoScope.launch {
+          service.syncStatus.collect { status -> _syncStatus.value = status }
+        }
+        repoScope.launch {
+          service.syncMessage.collect { msg -> _syncMessage.value = msg }
+        }
+        repoScope.launch {
+          service.lastSyncedTime.collect { time -> _lastSyncedTime.value = time }
+        }
+        repoScope.launch {
+          service.connectedProjectId.collect { id -> _connectedProjectId.value = id }
+        }
+        service.startRealtimeOrdersSync { remoteOrders ->
+          _orders.update { current ->
+            val currentMap = current.associateBy { it.id }.toMutableMap()
+            for (remote in remoteOrders) {
+              currentMap[remote.id] = remote
             }
+            currentMap.values.sortedByDescending { it.timestamp }
           }
         }
-        firebaseSync.observeRemoteTables { remoteTables ->
-          val remoteMap = remoteTables.associateBy { it.id }
-          _tables.update { currentList ->
-            currentList.map { table ->
-              remoteMap[table.id] ?: table
-            }
-          }
-        }
-        // Sync pending cached orders and existing active tables
-        syncPendingOrdersToCloud()
-        _tables.value.filter { it.isOccupied }.forEach { firebaseSync.syncTableToCloud(it) }
+        service.attemptAutoSignIn(context)
+      } catch (e: Exception) {
+        Log.e("CafeRepository", "Failed initializing FirebaseSyncService: ${e.message}", e)
       }
-      onResult(success, msg)
     }
+  }
+
+  fun connectCloudSyncWithGoogle(
+    context: Context,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit,
+    coroutineScope: CoroutineScope
+  ) {
+    firebaseSync?.signInWithGoogle(
+      context = context,
+      onSuccess = { _, _ -> onSuccess() },
+      onError = onError,
+      coroutineScope = coroutineScope
+    ) ?: onError("Firebase is initializing...")
+  }
+
+  fun attachFirebaseSyncServiceForTesting(service: FirebaseSyncService) {
+    firebaseSync = service
+  }
+
+  class PendingApprovalException(message: String = MSG_WAITING_FOR_ADMIN_APPROVAL) : IllegalStateException(message)
+
+  fun signInRegisteredUserWithGoogle(
+    context: Context,
+    onSuccess: (UserProfile) -> Unit,
+    onError: (String) -> Unit,
+    coroutineScope: CoroutineScope
+  ) {
+    val sync = firebaseSync
+    if (sync == null) {
+      onError("Firebase is initializing...")
+      return
+    }
+    sync.signInWithGoogle(
+      context = context,
+      onSuccess = { googleEmail, _ ->
+        coroutineScope.launch {
+          val currentEntities = getCurrentEntities()
+          val matched = currentEntities.find { it.email.equals(googleEmail, ignoreCase = true) }
+          if (matched == null) {
+            sync.signOut(context, onComplete = {}, coroutineScope = coroutineScope)
+            onError("ያልተመዘገበ አካውንት ($googleEmail)! የተመዘገቡ ሰራተኞች እና ስራ አስኪያጅ ብቻ መግባት ይችላሉ። (Access denied: Unregistered Google account. Please sign up first.)")
+            return@launch
+          }
+          val uid = sync.currentFirebaseUid().orEmpty()
+          val remoteStatus = sync.fetchApprovalStatusFromFirestore(
+            accountId = matched.id,
+            staffUid = matched.staffUid.ifBlank { uid }
+          )
+          val effectiveStatus = remoteStatus ?: matched.approvalStatus
+          if (effectiveStatus != matched.approvalStatus) {
+            if (userDao != null) {
+              userDao?.updateApprovalStatus(matched.id, effectiveStatus)
+              refreshUsersList()
+            } else {
+              syncAccountStateFromEntities(
+                currentEntities.map { if (it.id == matched.id) it.copy(approvalStatus = effectiveStatus) else it }
+              )
+            }
+          }
+          if (!effectiveStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
+            clearUserSession(context)
+            sync.signOut(context, onComplete = {}, coroutineScope = coroutineScope)
+            onError(MSG_WAITING_FOR_ADMIN_APPROVAL)
+            return@launch
+          }
+          userDao?.updateLastLogin(matched.id, System.currentTimeMillis())
+          refreshUsersList()
+          val profile = UserProfile(
+            fullName = matched.fullName,
+            email = matched.email,
+            phone = matched.phone,
+            role = matched.role,
+            isLoggedIn = true,
+            approvalStatus = effectiveStatus
+          )
+          onSuccess(profile)
+        }
+      },
+      onError = onError,
+      coroutineScope = coroutineScope
+    )
+  }
+
+  fun registerUserWithGoogle(
+    context: Context,
+    phone: String,
+    role: String,
+    pin: String,
+    waiterSection: String = "ውስጥ",
+    onSuccess: (UserProfile) -> Unit,
+    onError: (String) -> Unit,
+    coroutineScope: CoroutineScope
+  ) {
+    val cleanRole = role.trim().ifBlank { "Waitstaff / አስተናጋጅ" }
+    val cleanPhone = phone.trim()
+    val cleanPin = pin.trim()
+    if (!isLikelyPhoneNumber(cleanPhone)) {
+      onError("እባክዎ ትክክለኛ ስልክ ቁጥር ያስገቡ (Valid phone number is required alongside email to register)")
+      return
+    }
+    if (cleanPin.length < 4) {
+      onError("እባክዎ ቢያንስ 4 ቁምፊ የይለፍ ቃል (Password / PIN) ያስገቡ (Password / PIN must be at least 4 characters)")
+      return
+    }
+    if (isManagerRole(cleanRole) && _hasRegisteredManager.value) {
+      onError("አንድ ስራ አስኪያጅ ብቻ መመዝገብ ይችላል። (Only one Manager is allowed to register.)")
+      return
+    }
+    val sync = firebaseSync
+    if (sync == null) {
+      onError("Firebase is initializing...")
+      return
+    }
+    sync.signInWithGoogle(
+      context = context,
+      onSuccess = { googleEmail, displayName ->
+        coroutineScope.launch {
+          val resolvedName = displayName.ifBlank { googleEmail.substringBefore("@") }
+          val regResult = registerUser(
+            fullName = resolvedName,
+            email = googleEmail,
+            role = cleanRole,
+            pin = cleanPin,
+            phone = cleanPhone,
+            waiterSection = waiterSection
+          )
+          regResult.onSuccess { profile ->
+            if (!profile.approvalStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
+              // New non-manager registrations default to 'pending' — sign out until Manager approves
+              clearUserSession(context)
+              sync.signOut(context, onComplete = {}, coroutineScope = coroutineScope)
+            }
+            onSuccess(profile)
+          }.onFailure { ex ->
+            sync.signOut(context, onComplete = {}, coroutineScope = coroutineScope)
+            onError(ex.localizedMessage ?: "Google registration failed")
+          }
+        }
+      },
+      onError = onError,
+      coroutineScope = coroutineScope
+    )
+  }
+
+  fun signOutGoogle(
+    context: Context,
+    onComplete: () -> Unit,
+    coroutineScope: CoroutineScope
+  ) {
+    firebaseSync?.signOut(context, onComplete, coroutineScope) ?: onComplete()
   }
 
   fun syncPendingOrdersToCloud() {
-    val dao = orderDao ?: return
-    if (firebaseSync.syncStatus.value != CloudSyncStatus.CONNECTED) return
-    if (_isSyncingPendingOrders.value) return
-
-    repoScope.launch {
-      _isSyncingPendingOrders.value = true
-      try {
-        val pendingEntities = dao.getPendingSyncOrders()
-        android.util.Log.d("CafeRepository", "Syncing ${pendingEntities.size} pending cached orders to Firestore...")
-        for (entity in pendingEntities) {
-          val domainOrder = entity.toDomainModel()
-          firebaseSync.syncOrderToCloud(domainOrder) { success, errorMsg ->
-            if (success) {
-              repoScope.launch {
-                dao.updateSyncStatus(entity.id, isSynced = true, syncPending = false)
-                // Update in-memory order flag
-                _orders.update { list ->
-                  list.map { if (it.id == entity.id) it.copy(isSyncedToCloud = true, syncPending = false) else it }
-                }
-                android.util.Log.d("CafeRepository", "Successfully synced cached order ${entity.id} to Firestore")
-              }
-            } else {
-              android.util.Log.w("CafeRepository", "Failed to sync order ${entity.id}: $errorMsg")
-            }
-          }
-        }
-      } catch (e: Exception) {
-        android.util.Log.w("CafeRepository", "Error syncing pending orders: ${e.message}")
-      } finally {
-        _isSyncingPendingOrders.value = false
-      }
+    _orders.value.forEach { order ->
+      firebaseSync?.syncOrder(order)
     }
   }
 
   fun syncAllToCloud() {
-    syncPendingOrdersToCloud()
     _orders.value.forEach { order ->
-      firebaseSync.syncOrderToCloud(order) { success, _ ->
-        if (success) {
-          orderDao?.let { dao ->
-            repoScope.launch {
-              dao.updateSyncStatus(order.id, isSynced = true, syncPending = false)
-            }
-          }
-          _orders.update { list ->
-            list.map { if (it.id == order.id) it.copy(isSyncedToCloud = true, syncPending = false) else it }
-          }
-        }
-      }
+      firebaseSync?.syncOrder(order)
     }
-    _tables.value.filter { it.isOccupied }.forEach { firebaseSync.syncTableToCloud(it) }
   }
 
   fun updateOrderStatus(orderId: String, newStatus: OrderStatus) {
-    updateOrderStatusInternal(orderId, newStatus, syncWifi = true)
-  }
-
-  private fun updateOrderStatusInternal(orderId: String, newStatus: OrderStatus, syncWifi: Boolean) {
     _orders.update { list ->
       list.map { order ->
         if (order.id == orderId) {
@@ -692,22 +763,6 @@ class CafeRepository(
               dao.updateOrderStatus(orderId, newStatus.name)
               dao.updateSyncStatus(orderId, isSynced = false, syncPending = true)
             }
-          }
-          firebaseSync.updateOrderStatusInCloud(orderId, newStatus)
-          firebaseSync.syncOrderToCloud(updated) { success, _ ->
-            if (success) {
-              orderDao?.let { dao ->
-                repoScope.launch {
-                  dao.updateSyncStatus(orderId, isSynced = true, syncPending = false)
-                }
-              }
-              _orders.update { oList ->
-                oList.map { if (it.id == orderId) it.copy(isSyncedToCloud = true, syncPending = false) else it }
-              }
-            }
-          }
-          if (syncWifi) {
-            wifiSync.syncOrderStatus(orderId, newStatus)
           }
           if (newStatus == OrderStatus.SERVED && previousStatus != OrderStatus.SERVED) {
             // Note: Table stays occupied until waiter settles bill and clears table
@@ -814,7 +869,6 @@ class CafeRepository(
               assignedWaiter = order.waiterName,
               activeOrderId = order.id
             )
-            firebaseSync.syncTableToCloud(updatedTable)
             updatedTable
           } else {
             table
@@ -973,7 +1027,6 @@ class CafeRepository(
                 assignedWaiter = waiterName,
                 activeOrderId = order.id
               )
-              firebaseSync.syncTableToCloud(updatedTable)
               updatedTable
             } else {
               table
@@ -981,29 +1034,26 @@ class CafeRepository(
           }
         }
 
-        // Real-Time Alarm Trigger: Notify Manager Dashboard & Broadcast via WiFi socket
+        // Real-Time Alarm Trigger: Notify Manager Dashboard
         for (alert in transactionResult.lowStockAlerts) {
+          _dismissedLowStockNames.remove(alert.itemName)
           _realtimeLowStockAlerts.tryEmit(alert)
-          _activeLowStockAlerts.update { list ->
-            listOf(alert) + list.filterNot { it.itemName == alert.itemName }
-          }
-          wifiSync.broadcastLowStockAlert(alert)
         }
-
-        // Sync order to WiFi & Cloud
-        wifiSync.syncOrder(order)
-        firebaseSync.syncOrderToCloud(order) { success, _ ->
-          if (success) {
-            oDao?.let { dao ->
-              repoScope.launch {
-                dao.updateSyncStatus(order.id, isSynced = true, syncPending = false)
-              }
-            }
-            _orders.update { list ->
-              list.map { if (it.id == order.id) it.copy(isSyncedToCloud = true, syncPending = false) else it }
-            }
-          }
+        // Check if any menu item just dropped into low or out of stock
+        _menuItems.value.filter { item ->
+          items.any { it.menuItemId == item.id } && (item.isLowStock || item.isOutOfStock)
+        }.forEach { item ->
+          _dismissedLowStockNames.remove(item.name)
+          _realtimeLowStockAlerts.tryEmit(
+            LowStockAlert(
+              itemName = item.name,
+              currentStock = item.stockQuantity.toDouble(),
+              threshold = item.lowStockThreshold.toDouble(),
+              unit = "pcs"
+            )
+          )
         }
+        refreshActiveLowStockAlerts()
       }
 
       return transactionResult
@@ -1028,7 +1078,6 @@ class CafeRepository(
         netProfit = netProfit
       )
       _orders.update { listOf(order) + it }
-      wifiSync.syncOrder(order)
       return OrderPlacementResult.Success(order, emptyList())
     }
   }
@@ -1071,6 +1120,10 @@ class CafeRepository(
   }
 
   fun dismissLowStockAlert(alertId: String) {
+    val target = _activeLowStockAlerts.value.find { it.id == alertId }
+    if (target != null) {
+      _dismissedLowStockNames.add(target.itemName)
+    }
     _activeLowStockAlerts.update { list -> list.filterNot { it.id == alertId } }
   }
 
@@ -1170,15 +1223,12 @@ class CafeRepository(
     _tables.update { list ->
       list.map { table ->
         if (table.number == tableNumber && table.room == room) {
-          val updated = table.copy(
+          table.copy(
             isOccupied = false,
             cleanliness = TableCleanliness.CLEAN,
             assignedWaiter = null,
             activeOrderId = null
           )
-          firebaseSync.syncTableToCloud(updated)
-          wifiSync.syncTable(updated)
-          updated
         } else {
           table
         }
@@ -1190,13 +1240,10 @@ class CafeRepository(
     _tables.update { list ->
       list.map { table ->
         if (table.number == tableNumber && table.room == room) {
-          val updated = table.copy(
+          table.copy(
             isOccupied = false,
             cleanliness = TableCleanliness.NEEDS_CLEANING
           )
-          firebaseSync.syncTableToCloud(updated)
-          wifiSync.syncTable(updated)
-          updated
         } else {
           table
         }
@@ -1226,19 +1273,6 @@ class CafeRepository(
               dao.insertOrder(OrderEntity.fromDomainModel(updated, isSynced = false, syncPending = true))
             }
           }
-          firebaseSync.syncOrderToCloud(updated) { success, _ ->
-            if (success) {
-              orderDao?.let { dao ->
-                repoScope.launch {
-                  dao.updateSyncStatus(updated.id, isSynced = true, syncPending = false)
-                }
-              }
-              _orders.update { oList ->
-                oList.map { if (it.id == updated.id) it.copy(isSyncedToCloud = true, syncPending = false) else it }
-              }
-            }
-          }
-          wifiSync.syncOrder(updated)
           updated
         } else {
           order
@@ -1284,19 +1318,6 @@ class CafeRepository(
               dao.insertOrder(OrderEntity.fromDomainModel(updated, isSynced = false, syncPending = true))
             }
           }
-          firebaseSync.syncOrderToCloud(updated) { success, _ ->
-            if (success) {
-              orderDao?.let { dao ->
-                repoScope.launch {
-                  dao.updateSyncStatus(updated.id, isSynced = true, syncPending = false)
-                }
-              }
-              _orders.update { oList ->
-                oList.map { if (it.id == updated.id) it.copy(isSyncedToCloud = true, syncPending = false) else it }
-              }
-            }
-          }
-          wifiSync.syncOrder(updated)
           updated
         } else {
           order
@@ -1338,19 +1359,6 @@ class CafeRepository(
               dao.insertOrder(OrderEntity.fromDomainModel(updated, isSynced = false, syncPending = true))
             }
           }
-          firebaseSync.syncOrderToCloud(updated) { success, _ ->
-            if (success) {
-              orderDao?.let { dao ->
-                repoScope.launch {
-                  dao.updateSyncStatus(updated.id, isSynced = true, syncPending = false)
-                }
-              }
-              _orders.update { oList ->
-                oList.map { if (it.id == updated.id) it.copy(isSyncedToCloud = true, syncPending = false) else it }
-              }
-            }
-          }
-          wifiSync.syncOrder(updated)
           updated
         } else {
           order
@@ -1382,19 +1390,6 @@ class CafeRepository(
               dao.insertOrder(OrderEntity.fromDomainModel(updated, isSynced = false, syncPending = true))
             }
           }
-          firebaseSync.syncOrderToCloud(updated) { success, _ ->
-            if (success) {
-              orderDao?.let { dao ->
-                repoScope.launch {
-                  dao.updateSyncStatus(updated.id, isSynced = true, syncPending = false)
-                }
-              }
-              _orders.update { oList ->
-                oList.map { if (it.id == updated.id) it.copy(isSyncedToCloud = true, syncPending = false) else it }
-              }
-            }
-          }
-          wifiSync.syncOrder(updated)
           updated
         } else {
           ord
@@ -1439,19 +1434,6 @@ class CafeRepository(
               dao.insertOrder(OrderEntity.fromDomainModel(updated, isSynced = false, syncPending = true))
             }
           }
-          firebaseSync.syncOrderToCloud(updated) { success, _ ->
-            if (success) {
-              orderDao?.let { dao ->
-                repoScope.launch {
-                  dao.updateSyncStatus(updated.id, isSynced = true, syncPending = false)
-                }
-              }
-              _orders.update { oList ->
-                oList.map { if (it.id == updated.id) it.copy(isSyncedToCloud = true, syncPending = false) else it }
-              }
-            }
-          }
-          wifiSync.syncOrder(updated)
           // For dine-in orders, after payment the table is ready for clearance/cleaning
           if (!order.isTakeaway) {
             markTableNeedsCleaning(order.tableNumber, order.tableLocation)
@@ -1575,6 +1557,16 @@ class CafeRepository(
     }
   }
 
+  fun addOrUpdateWaiter(waiter: WaiterProfile) {
+    _waiters.update { list ->
+      if (list.any { it.id == waiter.id }) {
+        list.map { if (it.id == waiter.id) waiter else it }
+      } else {
+        list + waiter
+      }
+    }
+  }
+
   fun toggleMenuItemAvailability(itemId: String) {
     _menuItems.update { list ->
       list.map { item ->
@@ -1606,6 +1598,7 @@ class CafeRepository(
       lowStockThreshold = lowStockThreshold
     )
     _menuItems.update { it + newItem }
+    refreshActiveLowStockAlerts()
   }
 
   fun updateMenuItem(
@@ -1640,6 +1633,20 @@ class CafeRepository(
         }
       }
     }
+    _menuItems.value.find { it.id == itemId }?.let { updated ->
+      if (updated.isLowStock || updated.isOutOfStock) {
+        _dismissedLowStockNames.remove(updated.name)
+        _realtimeLowStockAlerts.tryEmit(
+          LowStockAlert(
+            itemName = updated.name,
+            currentStock = updated.stockQuantity.toDouble(),
+            threshold = updated.lowStockThreshold.toDouble(),
+            unit = "pcs"
+          )
+        )
+      }
+    }
+    refreshActiveLowStockAlerts()
   }
 
   fun updateMenuItemStock(itemId: String, newStock: Int) {
@@ -1654,6 +1661,20 @@ class CafeRepository(
         } else item
       }
     }
+    _menuItems.value.find { it.id == itemId }?.let { updated ->
+      if (updated.isLowStock || updated.isOutOfStock) {
+        _dismissedLowStockNames.remove(updated.name)
+        _realtimeLowStockAlerts.tryEmit(
+          LowStockAlert(
+            itemName = updated.name,
+            currentStock = updated.stockQuantity.toDouble(),
+            threshold = updated.lowStockThreshold.toDouble(),
+            unit = "pcs"
+          )
+        )
+      }
+    }
+    refreshActiveLowStockAlerts()
   }
 
   fun restockMenuItem(itemId: String, addedAmount: Int) {
@@ -1668,6 +1689,7 @@ class CafeRepository(
         } else item
       }
     }
+    refreshActiveLowStockAlerts()
   }
 
   fun updateMenuItemCost(itemId: String, newCost: Double) {
@@ -1699,6 +1721,20 @@ class CafeRepository(
         } else item
       }
     }
+    _menuItems.value.find { it.id == itemId }?.let { updated ->
+      if (updated.isLowStock || updated.isOutOfStock) {
+        _dismissedLowStockNames.remove(updated.name)
+        _realtimeLowStockAlerts.tryEmit(
+          LowStockAlert(
+            itemName = updated.name,
+            currentStock = updated.stockQuantity.toDouble(),
+            threshold = updated.lowStockThreshold.toDouble(),
+            unit = "pcs"
+          )
+        )
+      }
+    }
+    refreshActiveLowStockAlerts()
   }
 
   fun calculateProfitSummary(): ProfitSummary {
@@ -1809,41 +1845,8 @@ class CafeRepository(
       }
   }
 
-  fun getZeharaSections(): List<HistoricalServedSection> = getWaiterServedSections("Zehara")
-  fun getJamilaSections(): List<HistoricalServedSection> = getWaiterServedSections("Jamila")
-  fun getYacinSections(): List<HistoricalServedSection> = getWaiterServedSections("Yacin")
-
-  // Backward compatibility aliases
-  fun getLaylaSections(): List<HistoricalServedSection> = getZeharaSections()
-  fun getTariqSections(): List<HistoricalServedSection> = getJamilaSections()
-  fun getAmeenSections(): List<HistoricalServedSection> = getYacinSections()
-  fun getFatimaSections(): List<HistoricalServedSection> = emptyList()
-  fun getZaydSections(): List<HistoricalServedSection> = emptyList()
-
-  // WiFi Synchronization Controls
-  fun initWifiSync(context: Context) {
-    wifiSync.init(context)
-  }
-
-  fun startWifiHost(context: Context) {
-    wifiSync.startHost(context)
-  }
-
-  fun startWifiClient(context: Context, hostIp: String) {
-    wifiSync.startClient(context, hostIp)
-  }
-
-  fun autoDiscoverWifiHost(context: Context, onFound: (String) -> Unit, onNotFound: () -> Unit) {
-    wifiSync.autoDiscoverHost(context, onFound, onNotFound)
-  }
-
-  fun syncWifiNow(context: Context) {
-    wifiSync.syncNow(context)
-  }
-
-  fun stopWifiSync() {
-    wifiSync.stopCurrent()
-  }
+  fun getWaiterSectionsByName(waiterName: String): List<HistoricalServedSection> =
+    getWaiterServedSections(waiterName)
 
   fun clearAllOrders() {
     _orders.value = emptyList()
@@ -1859,4 +1862,643 @@ class CafeRepository(
     // No-op in commercial release
   }
 
+  fun normalizePhoneNumber(raw: String): String {
+    val digits = raw.filter { it.isDigit() }
+    return when {
+      digits.startsWith("251") && digits.length >= 11 -> "0" + digits.substring(3)
+      digits.length == 9 && (digits.startsWith("9") || digits.startsWith("7")) -> "0$digits"
+      else -> digits
+    }
+  }
+
+  fun isLikelyPhoneNumber(input: String): Boolean {
+    val clean = input.trim()
+    if (clean.contains("@")) return false
+    val digits = clean.filter { it.isDigit() }
+    val invalidChars = clean.count { !it.isDigit() && it != '+' && it != ' ' && it != '-' && it != '(' && it != ')' }
+    return digits.length >= 8 && invalidChars == 0
+  }
+
+  fun matchPhone(input: String, targetPhone: String): Boolean {
+    val normInput = normalizePhoneNumber(input)
+    val normTarget = normalizePhoneNumber(targetPhone)
+    if (normInput.isBlank() || normTarget.isBlank()) return false
+    if (normInput == normTarget) return true
+    val minLen = minOf(normInput.length, normTarget.length)
+    if (minLen >= 8 && normInput.takeLast(8) == normTarget.takeLast(8)) {
+      return true
+    }
+    return false
+  }
+
+  fun isManagerRole(role: String): Boolean {
+    val lower = role.lowercase()
+    return lower.contains("manager") || lower.contains("ስራ አስኪያጅ")
+  }
+
+  fun isWaiterRole(role: String): Boolean {
+    val lower = role.lowercase()
+    return lower.contains("wait") || lower.contains("አስተናጋጅ")
+  }
+
+  fun isCashierRole(role: String): Boolean {
+    val lower = role.lowercase()
+    return lower.contains("cashier") || lower.contains("ካሼር") || lower.contains("ገንዘብ")
+  }
+
+  private suspend fun getCurrentEntities(): List<UserEntity> {
+    val dao = userDao
+    return if (dao != null) {
+      dao.getAllUsers()
+    } else {
+      _registeredAccounts.value.map {
+        UserEntity(
+          id = it.id,
+          fullName = it.fullName,
+          email = it.email,
+          role = it.role,
+          pin = it.pin,
+          phone = it.phone,
+          approvalStatus = it.approvalStatus,
+          staffUid = it.staffUid,
+          createdAt = it.createdAt,
+          lastLoginAt = it.lastLoginAt
+        )
+      }
+    }
+  }
+
+  private fun syncAccountStateFromEntities(entities: List<UserEntity>) {
+    _registeredAccounts.value = entities.map {
+      RegisteredStaffAccount(
+        id = it.id,
+        fullName = it.fullName,
+        email = it.email,
+        role = it.role,
+        pin = it.pin,
+        phone = it.phone,
+        approvalStatus = it.approvalStatus,
+        staffUid = it.staffUid,
+        createdAt = it.createdAt,
+        lastLoginAt = it.lastLoginAt
+      )
+    }
+    _users.value = entities.map {
+      UserProfile(
+        fullName = it.fullName,
+        email = it.email,
+        phone = it.phone,
+        role = it.role,
+        isLoggedIn = false,
+        approvalStatus = it.approvalStatus
+      )
+    }
+    _hasRegisteredManager.value = entities.any { isManagerRole(it.role) }
+
+    // Dynamically keep active Waiters synced with approved registered waitstaff entities
+    val existingWaiters = _waiters.value
+    val waiterEntities = entities.filter {
+      isWaiterRole(it.role) && it.approvalStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)
+    }
+    val syncedWaiters = waiterEntities.map { entity ->
+      val prev = existingWaiters.find { w ->
+        w.id == "w_${entity.id}" ||
+          w.name.equals(entity.fullName, ignoreCase = true) ||
+          (entity.phone.isNotBlank() && matchPhone(entity.phone, w.phone))
+      }
+      prev?.copy(
+        name = entity.fullName,
+        initial = entity.fullName.firstOrNull()?.toString() ?: "W",
+        pin = entity.pin,
+        phone = entity.phone
+      ) ?: WaiterProfile(
+        id = "w_${entity.id}",
+        name = entity.fullName,
+        initial = entity.fullName.firstOrNull()?.toString() ?: "W",
+        section = "ውስጥ",
+        pin = entity.pin,
+        phone = entity.phone,
+        ordersServedToday = 0,
+        revenueGenerated = 0.0,
+        isStarOfTheDay = false,
+        isRecognized = false
+      )
+    }
+    _waiters.value = syncedWaiters
+
+    // Dynamically keep active Cashiers synced with approved registered cashier entities
+    val syncedCashiers = entities.filter {
+      isCashierRole(it.role) && it.approvalStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)
+    }.map { entity ->
+      CashierProfile(
+        id = "c_${entity.id}",
+        name = entity.fullName,
+        role = entity.role
+      )
+    }
+    _cashiers.value = syncedCashiers
+    val currentSelected = _selectedCashier.value
+    if (currentSelected == null || syncedCashiers.none { it.id == currentSelected.id }) {
+      _selectedCashier.value = syncedCashiers.firstOrNull()
+    }
+  }
+
+  suspend fun authenticateUser(identifier: String, pin: String): Result<UserProfile> {
+    val cleanId = identifier.trim()
+    val cleanPin = pin.trim()
+    val isPhoneId = isLikelyPhoneNumber(cleanId)
+    val isEmailId = isValidEmailAddress(cleanId)
+    if (cleanId.isBlank() || (!isPhoneId && !isEmailId)) {
+      return Result.failure(
+        IllegalArgumentException("እባክዎ የተመዘገበ ስልክ ቁጥር ወይም ኢሜይል ያስገቡ (Valid registered Phone number or Email is required)")
+      )
+    }
+    if (cleanPin.isBlank()) {
+      return Result.failure(IllegalArgumentException("Password / PIN is required"))
+    }
+
+    val allUsers = getCurrentEntities()
+
+    // Strict registered-accounts-only lookup by registered Phone Number OR Email
+    val matchedDbUser = allUsers.find { u ->
+      if (isPhoneId) {
+        u.phone.isNotBlank() && matchPhone(cleanId, u.phone)
+      } else {
+        u.email.equals(cleanId, ignoreCase = true)
+      }
+    } ?: return Result.failure(
+      IllegalArgumentException("ያልተመዘገበ ተጠቃሚ! የተመዘገቡ ሰራተኞች እና ስራ አስኪያጅ ብቻ መግባት ይችላሉ። (Access denied: Unregistered account. Please register first.)")
+    )
+
+    if (matchedDbUser.pin != cleanPin) {
+      return Result.failure(IllegalArgumentException("Incorrect Password / PIN for this account"))
+    }
+
+    // Check Firestore approval status upon login if Firebase is connected/authenticated
+    val remoteStatus = firebaseSync?.fetchApprovalStatusFromFirestore(
+      accountId = matchedDbUser.id,
+      staffUid = matchedDbUser.staffUid
+    )
+    val effectiveStatus = remoteStatus ?: matchedDbUser.approvalStatus
+    if (effectiveStatus != matchedDbUser.approvalStatus) {
+      if (userDao != null) {
+        userDao?.updateApprovalStatus(matchedDbUser.id, effectiveStatus)
+        refreshUsersList()
+      } else {
+        syncAccountStateFromEntities(
+          allUsers.map { if (it.id == matchedDbUser.id) it.copy(approvalStatus = effectiveStatus) else it }
+        )
+      }
+    }
+
+    // Block login & trigger sign-out if not marked as 'approved'
+    if (!effectiveStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
+      return Result.failure(PendingApprovalException(MSG_WAITING_FOR_ADMIN_APPROVAL))
+    }
+
+    userDao?.updateLastLogin(matchedDbUser.id, System.currentTimeMillis())
+    refreshUsersList()
+    val profile = UserProfile(
+      fullName = matchedDbUser.fullName,
+      email = matchedDbUser.email,
+      phone = matchedDbUser.phone,
+      role = matchedDbUser.role,
+      isLoggedIn = true,
+      approvalStatus = effectiveStatus
+    )
+    if (isWaiterRole(matchedDbUser.role)) {
+      val existingWaiter = _waiters.value.find {
+        it.id == "w_${matchedDbUser.id}" ||
+          it.name.equals(matchedDbUser.fullName, ignoreCase = true)
+      }
+      val waiterProfile = existingWaiter?.copy(pin = matchedDbUser.pin, phone = matchedDbUser.phone) ?: WaiterProfile(
+        id = "w_${matchedDbUser.id}",
+        name = matchedDbUser.fullName,
+        initial = matchedDbUser.fullName.firstOrNull()?.toString() ?: "W",
+        section = "ውስጥ",
+        pin = matchedDbUser.pin,
+        phone = matchedDbUser.phone,
+        ordersServedToday = 0,
+        revenueGenerated = 0.0,
+        isStarOfTheDay = false,
+        isRecognized = false
+      )
+      addOrUpdateWaiter(waiterProfile)
+    }
+    return Result.success(profile)
+  }
+
+  suspend fun registerUser(
+    fullName: String,
+    email: String,
+    role: String,
+    pin: String,
+    phone: String = "",
+    waiterSection: String = "ውስጥ"
+  ): Result<UserProfile> {
+    val cleanName = fullName.trim()
+    val cleanEmail = email.trim()
+    val cleanPin = pin.trim()
+    val cleanRole = role.trim().ifBlank { "Waitstaff / አስተናጋጅ" }
+    val cleanPhone = phone.trim()
+
+    if (cleanName.isBlank()) {
+      return Result.failure(IllegalArgumentException("Full name is required"))
+    }
+    if (!isLikelyPhoneNumber(cleanPhone)) {
+      return Result.failure(
+        IllegalArgumentException("እባክዎ ትክክለኛ ስልክ ቁጥር ያስገቡ (Valid phone number is required for registration)")
+      )
+    }
+    if (cleanEmail.isBlank() || isLikelyPhoneNumber(cleanEmail) || !isValidEmailAddress(cleanEmail)) {
+      return Result.failure(
+        IllegalArgumentException("እባክዎ ትክክለኛ ኢሜይል ያስገቡ (Valid Email address is required alongside phone number)")
+      )
+    }
+    if (cleanPin.length < 4) {
+      return Result.failure(
+        IllegalArgumentException("የይለፍ ቃል ቢያንስ 4 ቁምፊ መሆን አለበት (Password / PIN must be at least 4 characters)")
+      )
+    }
+
+    val currentEntities = getCurrentEntities()
+    val isManager = isManagerRole(cleanRole)
+
+    // Enforce Single Manager Rule
+    if (isManager && currentEntities.any { isManagerRole(it.role) }) {
+      return Result.failure(
+        IllegalStateException("አንድ ስራ አስኪያጅ ብቻ መመዝገብ ይችላል። (Only one Manager is allowed to register.)")
+      )
+    }
+
+    val existingByEmail = currentEntities.any { it.email.equals(cleanEmail, ignoreCase = true) }
+    val existingByPhone = currentEntities.any { it.phone.isNotBlank() && matchPhone(cleanPhone, it.phone) }
+    if (existingByEmail || existingByPhone) {
+      return Result.failure(IllegalArgumentException("An account with this email or phone already exists. Please sign in."))
+    }
+
+    // Default approval status: 'pending' for registering users; sole Manager is 'approved' so they can access dashboard approvals
+    val defaultApprovalStatus = if (isManager) APPROVAL_STATUS_APPROVED else APPROVAL_STATUS_PENDING
+    val currentUid = firebaseSync?.currentFirebaseUid().orEmpty()
+
+    val newEntity = UserEntity(
+      id = "user_${System.currentTimeMillis()}_${(100..999).random()}",
+      fullName = cleanName,
+      email = cleanEmail,
+      role = cleanRole,
+      pin = cleanPin,
+      phone = cleanPhone,
+      approvalStatus = defaultApprovalStatus,
+      staffUid = currentUid
+    )
+
+    if (userDao != null) {
+      userDao?.insertUser(newEntity)
+      refreshUsersList()
+    } else {
+      syncAccountStateFromEntities(currentEntities + newEntity)
+    }
+
+    firebaseSync?.syncRegisteredUserToFirestore(
+      accountId = newEntity.id,
+      fullName = newEntity.fullName,
+      email = newEntity.email,
+      phone = newEntity.phone,
+      role = newEntity.role,
+      isManager = isManager,
+      approvalStatus = defaultApprovalStatus,
+      staffUid = currentUid
+    )
+
+    if (isWaiterRole(newEntity.role) && defaultApprovalStatus == APPROVAL_STATUS_APPROVED) {
+      val newWaiter = WaiterProfile(
+        id = "w_${newEntity.id}",
+        name = cleanName,
+        initial = cleanName.firstOrNull()?.toString() ?: "W",
+        section = waiterSection,
+        pin = cleanPin,
+        phone = cleanPhone,
+        ordersServedToday = 0,
+        revenueGenerated = 0.0,
+        isStarOfTheDay = false,
+        isRecognized = false
+      )
+      addOrUpdateWaiter(newWaiter)
+    }
+
+    val profile = UserProfile(
+      fullName = newEntity.fullName,
+      email = newEntity.email,
+      phone = newEntity.phone,
+      role = newEntity.role,
+      isLoggedIn = defaultApprovalStatus == APPROVAL_STATUS_APPROVED,
+      approvalStatus = defaultApprovalStatus
+    )
+    return Result.success(profile)
+  }
+
+  suspend fun setUserApprovalStatus(userId: String, status: String): Result<Unit> {
+    val safeStatus = if (status.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
+      APPROVAL_STATUS_APPROVED
+    } else {
+      APPROVAL_STATUS_PENDING
+    }
+
+    val currentEntities = getCurrentEntities()
+    val target = currentEntities.find { it.id == userId }
+      ?: return Result.failure(IllegalArgumentException("User account not found"))
+
+    if (isManagerRole(target.role) && safeStatus != APPROVAL_STATUS_APPROVED) {
+      return Result.failure(IllegalStateException("The sole Manager account cannot be set to pending"))
+    }
+
+    val sync = firebaseSync
+    if (sync != null && sync.currentFirebaseUid() != null) {
+      val remoteRes = sync.updateApprovalStatusInFirestore(
+        accountId = target.id,
+        staffUid = target.staffUid,
+        approvalStatus = safeStatus
+      )
+      if (remoteRes.isFailure) {
+        return Result.failure(remoteRes.exceptionOrNull() ?: IllegalStateException("Failed to update approval status in Firestore"))
+      }
+    }
+
+    if (userDao != null) {
+      userDao?.updateApprovalStatus(userId, safeStatus)
+      refreshUsersList()
+    } else {
+      syncAccountStateFromEntities(
+        currentEntities.map { if (it.id == userId) it.copy(approvalStatus = safeStatus) else it }
+      )
+    }
+    return Result.success(Unit)
+  }
+
+  private fun isValidEmailAddress(input: String): Boolean {
+    val clean = input.trim()
+    val atIndex = clean.indexOf('@')
+    if (atIndex <= 0) return false
+    val domain = clean.substring(atIndex + 1)
+    return domain.contains('.') && !domain.startsWith('.') && !domain.endsWith('.') && !clean.contains(' ')
+  }
+
+  suspend fun resetRegisteredUserPassword(userId: String, newPassword: String): Result<Unit> {
+    val cleanPassword = newPassword.trim()
+    if (cleanPassword.length < 4) {
+      return Result.failure(IllegalArgumentException("Password / PIN must be at least 4 characters (ቢያንስ 4 ቁምፊዎች መሆን አለበት)"))
+    }
+
+    val currentEntities = getCurrentEntities()
+    val target = currentEntities.find { it.id == userId }
+      ?: return Result.failure(IllegalArgumentException("User account not found"))
+
+    val updated = target.copy(pin = cleanPassword)
+    if (userDao != null) {
+      userDao?.updateUser(updated)
+      refreshUsersList()
+    } else {
+      syncAccountStateFromEntities(currentEntities.map { if (it.id == userId) updated else it })
+    }
+
+    // Clear any pending forgotten-password request for this account
+    _passwordResetRequests.update { it - userId }
+
+    // Sync waiter PIN if this user is a waiter
+    val matchingWaiter = _waiters.value.find { w ->
+      w.id == "w_${target.id}" ||
+      w.name.equals(target.fullName, ignoreCase = true) ||
+      (target.phone.isNotBlank() && matchPhone(target.phone, w.phone))
+    }
+    if (matchingWaiter != null) {
+      updateWaiterPin(matchingWaiter.id, cleanPassword)
+    }
+
+    return Result.success(Unit)
+  }
+
+  suspend fun updateRegisteredUserWork(
+    userId: String,
+    newFullName: String,
+    newPhone: String,
+    newRole: String,
+    waiterSection: String = "ውስጥ"
+  ): Result<Unit> {
+    val cleanName = newFullName.trim()
+    val cleanPhone = newPhone.trim()
+    val cleanRole = newRole.trim()
+    if (cleanName.isBlank()) {
+      return Result.failure(IllegalArgumentException("Full name cannot be empty"))
+    }
+    if (cleanRole.isBlank()) {
+      return Result.failure(IllegalArgumentException("Work role cannot be empty"))
+    }
+
+    val currentEntities = getCurrentEntities()
+    val target = currentEntities.find { it.id == userId }
+      ?: return Result.failure(IllegalArgumentException("User account not found"))
+
+    // Enforce Single Manager Rule across role assignments
+    if (isManagerRole(cleanRole) && currentEntities.any { it.id != userId && isManagerRole(it.role) }) {
+      return Result.failure(
+        IllegalStateException("አንድ ስራ አስኪያጅ ብቻ ይፈቀዳል። (Only one Manager account is allowed.)")
+      )
+    }
+
+    val updated = target.copy(
+      fullName = cleanName,
+      phone = cleanPhone,
+      role = cleanRole
+    )
+
+    if (userDao != null) {
+      userDao?.updateUser(updated)
+      refreshUsersList()
+    } else {
+      syncAccountStateFromEntities(currentEntities.map { if (it.id == userId) updated else it })
+    }
+
+    firebaseSync?.syncRegisteredUserToFirestore(
+      accountId = updated.id,
+      fullName = updated.fullName,
+      email = updated.email,
+      phone = updated.phone,
+      role = updated.role,
+      isManager = isManagerRole(updated.role),
+      approvalStatus = updated.approvalStatus,
+      staffUid = updated.staffUid
+    )
+
+    // Sync Waiters list according to updated work role (only if approved)
+    val matchingWaiter = _waiters.value.find { w ->
+      w.id == "w_${target.id}" ||
+      w.name.equals(target.fullName, ignoreCase = true) ||
+      (target.phone.isNotBlank() && matchPhone(target.phone, w.phone))
+    }
+    if (isWaiterRole(cleanRole) && updated.approvalStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
+      val updatedWaiter = (matchingWaiter ?: WaiterProfile(
+        id = "w_${updated.id}",
+        name = cleanName,
+        initial = cleanName.firstOrNull()?.toString() ?: "W",
+        section = waiterSection,
+        pin = updated.pin,
+        phone = cleanPhone
+      )).copy(
+        name = cleanName,
+        initial = cleanName.firstOrNull()?.toString() ?: "W",
+        section = waiterSection,
+        phone = cleanPhone,
+        pin = updated.pin
+      )
+      addOrUpdateWaiter(updatedWaiter)
+    } else if (matchingWaiter != null) {
+      _waiters.update { list -> list.filterNot { it.id == matchingWaiter.id } }
+    }
+
+    return Result.success(Unit)
+  }
+
+  suspend fun deleteRegisteredUser(userId: String): Result<Unit> {
+    val currentEntities = getCurrentEntities()
+    val target = currentEntities.find { it.id == userId }
+      ?: return Result.failure(IllegalArgumentException("User account not found"))
+
+    if (userDao != null) {
+      userDao?.deleteUser(userId)
+      refreshUsersList()
+    } else {
+      syncAccountStateFromEntities(currentEntities.filterNot { it.id == userId })
+    }
+
+    firebaseSync?.deleteStaffAccountFromFirestore(userId)
+
+    _passwordResetRequests.update { it - userId }
+    _waiters.update { list ->
+      list.filterNot { w ->
+        w.id == "w_${target.id}" ||
+        w.name.equals(target.fullName, ignoreCase = true) ||
+        (target.phone.isNotBlank() && matchPhone(target.phone, w.phone))
+      }
+    }
+    return Result.success(Unit)
+  }
+
+  suspend fun requestPasswordReset(identifier: String): Result<String> {
+    val cleanId = identifier.trim()
+    if (cleanId.isBlank()) {
+      return Result.failure(IllegalArgumentException("Please enter your Phone, Name or Email"))
+    }
+    val isPhone = isLikelyPhoneNumber(cleanId)
+    val currentEntities = getCurrentEntities()
+    val matched = currentEntities.find { u ->
+      (isPhone && matchPhone(cleanId, u.phone)) ||
+      u.email.equals(cleanId, ignoreCase = true) ||
+      u.fullName.equals(cleanId, ignoreCase = true) ||
+      u.fullName.contains(cleanId, ignoreCase = true)
+    }
+    if (matched == null) {
+      return Result.failure(IllegalArgumentException("No registered account found for '$cleanId'"))
+    }
+    _passwordResetRequests.update { it + matched.id }
+    return Result.success(matched.fullName)
+  }
+
+  suspend fun refreshUsersList() {
+    userDao?.let { dao ->
+      val entities = dao.getAllUsers()
+      syncAccountStateFromEntities(entities)
+    }
+  }
+
+  fun saveUserSession(context: Context, profile: UserProfile) {
+    if (!profile.approvalStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
+      clearUserSession(context)
+      return
+    }
+    val prefs = context.getSharedPreferences("gahwa_auth_session", Context.MODE_PRIVATE)
+    prefs.edit()
+      .putString("user_name", profile.fullName)
+      .putString("user_email", profile.email)
+      .putString("user_phone", profile.phone)
+      .putString("user_role", profile.role)
+      .putBoolean("is_logged_in", profile.isLoggedIn)
+      .apply()
+  }
+
+  fun getSavedUserSession(context: Context): UserProfile? {
+    val prefs = context.getSharedPreferences("gahwa_auth_session", Context.MODE_PRIVATE)
+    val isLoggedIn = prefs.getBoolean("is_logged_in", false)
+    if (!isLoggedIn) return null
+    val email = prefs.getString("user_email", null) ?: return null
+    val phone = prefs.getString("user_phone", "") ?: ""
+    val name = prefs.getString("user_name", "Staff Member") ?: "Staff Member"
+    val role = prefs.getString("user_role", "Waitstaff / አስተናጋጅ") ?: "Waitstaff / አስተናጋጅ"
+    return UserProfile(
+      fullName = name,
+      email = email,
+      phone = phone,
+      role = role,
+      isLoggedIn = true
+    )
+  }
+
+  suspend fun verifySavedSession(email: String): UserProfile? {
+    val cleanEmail = email.trim()
+    if (cleanEmail.isBlank() || isLikelyPhoneNumber(cleanEmail)) return null
+    val currentEntities = getCurrentEntities()
+    if (_registeredAccounts.value.isEmpty() && currentEntities.isNotEmpty()) {
+      syncAccountStateFromEntities(currentEntities)
+    }
+    val matched = currentEntities.find { it.email.equals(cleanEmail, ignoreCase = true) } ?: return null
+    val remoteStatus = firebaseSync?.fetchApprovalStatusFromFirestore(
+      accountId = matched.id,
+      staffUid = matched.staffUid
+    )
+    val effectiveStatus = remoteStatus ?: matched.approvalStatus
+    if (effectiveStatus != matched.approvalStatus) {
+      if (userDao != null) {
+        userDao?.updateApprovalStatus(matched.id, effectiveStatus)
+        refreshUsersList()
+      } else {
+        syncAccountStateFromEntities(
+          currentEntities.map { if (it.id == matched.id) it.copy(approvalStatus = effectiveStatus) else it }
+        )
+      }
+    }
+    if (!effectiveStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
+      return null
+    }
+    return UserProfile(
+      fullName = matched.fullName,
+      email = matched.email,
+      phone = matched.phone,
+      role = matched.role,
+      isLoggedIn = true,
+      approvalStatus = effectiveStatus
+    )
+  }
+
+  fun clearUserSession(context: Context) {
+    val prefs = context.getSharedPreferences("gahwa_auth_session", Context.MODE_PRIVATE)
+    prefs.edit().clear().apply()
+  }
+
+  fun persistTableState(table: CafeTable) {
+    tableDao?.let { dao ->
+      repoScope.launch {
+        dao.insertTable(
+          CafeTableEntity(
+            id = table.id,
+            number = table.number,
+            room = table.room,
+            isOccupied = table.isOccupied,
+            cleanliness = table.cleanliness.name,
+            assignedWaiter = table.assignedWaiter,
+            activeOrderId = table.activeOrderId
+          )
+        )
+      }
+    }
+  }
 }
+

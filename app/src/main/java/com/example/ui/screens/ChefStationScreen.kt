@@ -18,8 +18,15 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -35,8 +42,6 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -77,6 +82,8 @@ import androidx.compose.ui.unit.sp
 import com.example.model.CafeOrder
 import com.example.model.OrderStatus
 import com.example.ui.CafeViewModel
+import com.example.ui.theme.AdaptiveContainer
+import com.example.ui.theme.OrderStatusBadge
 import com.example.ui.theme.GahwaAmberBg
 import com.example.ui.theme.GahwaAmberDisc
 import com.example.ui.theme.GahwaAmberText
@@ -219,20 +226,11 @@ fun ChefStationScreen(
 ) {
   val isKitchenAuthenticated by viewModel.isKitchenAuthenticated.collectAsState()
 
-  if (!isKitchenAuthenticated) {
-    KitchenPasscodeScreen(
-      viewModel = viewModel,
-      onNavigateBack = onNavigateBack,
-      modifier = modifier
-    )
-    return
-  }
+  // Kitchen passcode requirement removed per user request - opens directly
 
   val orders by viewModel.orders.collectAsState()
   val syncStatus by viewModel.syncStatus.collectAsState()
   val syncMessage by viewModel.syncMessage.collectAsState()
-  val wifiSyncState by viewModel.wifiSyncState.collectAsState()
-  var showWifiDialog by remember { mutableStateOf(false) }
   var orderPendingDelete by remember { mutableStateOf<CafeOrder?>(null) }
 
   val snackbarHostState = remember { SnackbarHostState() }
@@ -294,16 +292,21 @@ fun ChefStationScreen(
     onNavigateBack()
   })
 
-  Box(
+  AdaptiveContainer(
     modifier = modifier
       .fillMaxSize()
       .background(GahwaCoffeeVignette)
-  ) {
-    Column(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(top = 16.dp)
+  ) { spec ->
+    Box(
+      modifier = Modifier.fillMaxSize(),
+      contentAlignment = Alignment.TopCenter
     ) {
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .widthIn(max = 1280.dp)
+          .padding(top = 16.dp)
+      ) {
       // 1. TOP BAR
       Row(
         modifier = Modifier
@@ -354,66 +357,25 @@ fun ChefStationScreen(
           )
         }
 
-        // Right Buttons: Lock Kitchen & WiFi Sync
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Right Button: Lock Kitchen
+        Box(
+          modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(HbWarmCream)
+            .border(1.dp, Color(0xFFDEC3A6), CircleShape)
+            .clickable {
+              viewModel.lockKitchenPortal()
+            }
+            .testTag("chef_lock_button"),
+          contentAlignment = Alignment.Center
         ) {
-          // Lock Kitchen Button
-          Box(
-            modifier = Modifier
-              .size(44.dp)
-              .clip(CircleShape)
-              .background(HbWarmCream)
-              .border(1.dp, Color(0xFFDEC3A6), CircleShape)
-              .clickable {
-                viewModel.lockKitchenPortal()
-              }
-              .testTag("chef_lock_button"),
-            contentAlignment = Alignment.Center
-          ) {
-            Icon(
-              imageVector = Icons.Default.Lock,
-              contentDescription = "Lock Kitchen",
-              tint = HbCaramel,
-              modifier = Modifier.size(20.dp)
-            )
-          }
-
-          // WiFi Sync status button
-          Box(
-            modifier = Modifier
-              .size(44.dp)
-              .clip(CircleShape)
-              .background(if (wifiSyncState.isConnected) Color(0xFFDCFCE7) else HbWarmCream)
-              .border(1.5.dp, if (wifiSyncState.isConnected) Color(0xFF16A34A) else Color(0xFFDEC3A6), CircleShape)
-              .clickable {
-                showWifiDialog = true
-              }
-              .testTag("chef_wifi_button"),
-            contentAlignment = Alignment.Center
-          ) {
-            Icon(
-              imageVector = if (wifiSyncState.isConnected) Icons.Default.Wifi else Icons.Default.WifiOff,
-              contentDescription = "WiFi Sync",
-              tint = if (wifiSyncState.isConnected) Color(0xFF16A34A) else HbCaramel,
-              modifier = Modifier.size(20.dp)
-            )
-
-            // Live sync indicator dot
-            Box(
-              modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .offset(x = (-2).dp, y = (-2).dp)
-                .size(10.dp)
-                .clip(CircleShape)
-                .background(
-                  if (wifiSyncState.isConnected) Color(0xFF16A34A)
-                  else if (wifiSyncState.isSearching) Color(0xFFEAB308)
-                  else Color(0xFF9CA3AF)
-                )
-            )
-          }
+          Icon(
+            imageVector = Icons.Default.Lock,
+            contentDescription = "Lock Kitchen",
+            tint = HbCaramel,
+            modifier = Modifier.size(20.dp)
+          )
         }
       }
 
@@ -685,46 +647,73 @@ fun ChefStationScreen(
           }
         }
       } else {
-        LazyColumn(
-          modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 20.dp),
-          verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-          items(filteredOrders, key = { it.id }) { order ->
-            ChefOrderCard(
-              order = order,
-              currentTimeMillis = currentTimeMillis,
-              onMarkReady = {
-                viewModel.updateOrderStatus(order.id, OrderStatus.READY)
-                scope.launch {
-                  snackbarHostState.showSnackbar("ትዕዛዝ #${order.orderNumber} ለ${order.waiterName} ዝግጁ ሆኗል!")
+        if (spec.isTabletOrWide) {
+          LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 310.dp),
+            modifier = Modifier
+              .fillMaxSize()
+              .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(bottom = 30.dp)
+          ) {
+            items(filteredOrders, key = { it.id }) { order ->
+              ChefOrderCard(
+                order = order,
+                currentTimeMillis = currentTimeMillis,
+                onMarkReady = {
+                  viewModel.updateOrderStatus(order.id, OrderStatus.READY)
+                  scope.launch {
+                    snackbarHostState.showSnackbar("ትዕዛዝ #${order.orderNumber} ለ${order.waiterName} ዝግጁ ሆኗል!")
+                  }
+                },
+                onMarkServed = {
+                  viewModel.updateOrderStatus(order.id, OrderStatus.SERVED)
+                  scope.launch {
+                    snackbarHostState.showSnackbar("ትዕዛዝ #${order.orderNumber} ተስተናግዷል ተብሎ ተመዝግቧል!")
+                  }
+                },
+                onDelete = {
+                  orderPendingDelete = order
                 }
-              },
-              onMarkServed = {
-                viewModel.updateOrderStatus(order.id, OrderStatus.SERVED)
-                scope.launch {
-                  snackbarHostState.showSnackbar("ትዕዛዝ #${order.orderNumber} ተስተናግዷል ተብሎ ተመዝግቧል!")
-                }
-              },
-              onDelete = {
-                orderPendingDelete = order
-              }
-            )
+              )
+            }
           }
+        } else {
+          LazyColumn(
+            modifier = Modifier
+              .fillMaxSize()
+              .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+          ) {
+            items(filteredOrders, key = { it.id }) { order ->
+              ChefOrderCard(
+                order = order,
+                currentTimeMillis = currentTimeMillis,
+                onMarkReady = {
+                  viewModel.updateOrderStatus(order.id, OrderStatus.READY)
+                  scope.launch {
+                    snackbarHostState.showSnackbar("ትዕዛዝ #${order.orderNumber} ለ${order.waiterName} ዝግጁ ሆኗል!")
+                  }
+                },
+                onMarkServed = {
+                  viewModel.updateOrderStatus(order.id, OrderStatus.SERVED)
+                  scope.launch {
+                    snackbarHostState.showSnackbar("ትዕዛዝ #${order.orderNumber} ተስተናግዷል ተብሎ ተመዝግቧል!")
+                  }
+                },
+                onDelete = {
+                  orderPendingDelete = order
+                }
+              )
+            }
 
-          item {
-            Spacer(modifier = Modifier.height(30.dp))
+            item {
+              Spacer(modifier = Modifier.height(30.dp))
+            }
           }
         }
       }
-    }
-
-    if (showWifiDialog) {
-      WifiSyncDialog(
-        viewModel = viewModel,
-        onDismiss = { showWifiDialog = false }
-      )
     }
 
     if (orderPendingDelete != null) {
@@ -785,6 +774,7 @@ fun ChefStationScreen(
         .align(Alignment.BottomCenter)
         .padding(bottom = 16.dp)
     )
+    }
   }
 }
 
@@ -924,26 +914,8 @@ private fun ChefOrderCard(
           }
         }
 
-        // Status Badge (Preparing, Ready, Served)
-        val (statusBg, statusTextColor, statusText) = when (order.status) {
-          OrderStatus.PREPARING -> Triple(GahwaAmberBg, GahwaAmberText, "በመዘጋጀት ላይ")
-          OrderStatus.READY -> Triple(GahwaGreenBg, GahwaGreenText, "ዝግጁ ሆኗል")
-          OrderStatus.SERVED -> Triple(HbWarmCream, HbDarkRoast, "ተስተናግዷል")
-        }
-
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(statusBg)
-            .padding(horizontal = 14.dp, vertical = 6.dp)
-        ) {
-          Text(
-            text = statusText,
-            color = statusTextColor,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Bold
-          )
-        }
+        // Status Badge with 200ms crossfade (Preparing -> Ready -> Served)
+        OrderStatusBadge(status = order.status)
       }
 
       // 2. LIVE DURATION & PRIORITY STRIP
@@ -1153,11 +1125,14 @@ fun KitchenPasscodeScreen(
   Box(
     modifier = modifier
       .fillMaxSize()
-      .background(GahwaCoffeeVignette)
+      .background(GahwaCoffeeVignette),
+    contentAlignment = Alignment.TopCenter
   ) {
     Column(
       modifier = Modifier
         .fillMaxSize()
+        .widthIn(max = 480.dp)
+        .verticalScroll(rememberScrollState())
         .padding(horizontal = 24.dp, vertical = 20.dp),
       horizontalAlignment = Alignment.CenterHorizontally
     ) {

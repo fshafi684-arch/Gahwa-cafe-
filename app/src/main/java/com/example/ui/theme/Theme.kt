@@ -8,23 +8,23 @@ import androidx.compose.ui.graphics.Color
 private val GahwaColorScheme =
   lightColorScheme(
     primary = HbCaramel,
-    onPrimary = HbFrothWhite,
+    onPrimary = Color.White,
     primaryContainer = HbWarmCream,
     onPrimaryContainer = HbDarkRoast,
     secondary = HbDarkRoast,
     onSecondary = HbFrothWhite,
-    background = HbFrothWhite,
+    background = GahwaUploadedBg,
     onBackground = HbDarkRoast,
-    surface = GahwaCardBg,
+    surface = Color.White,
     onSurface = HbDarkRoast,
-    surfaceVariant = GahwaCardInnerBg,
-    onSurfaceVariant = HbDarkRoast,
-    outline = Color(0xFFDEC3A6),
+    surfaceVariant = HbWarmCream,
+    onSurfaceVariant = GahwaTextSecondary,
+    outline = GahwaSolidCardBorder,
   )
 
 @Composable
 fun MyApplicationTheme(
-  darkTheme: Boolean = true,
+  darkTheme: Boolean = false,
   dynamicColor: Boolean = false,
   content: @Composable () -> Unit,
 ) {

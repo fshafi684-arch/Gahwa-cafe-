@@ -1,0 +1,206 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDeviceId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 32 && id.matches('^DEV-[A-Z0-9\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidAppDevice(data) {
+      return data.deviceId is string && data.deviceId.size() >= 5 && data.deviceId.size() <= 32 &&
+             data.userId is string && data.userId.size() <= 128 &&
+             data.status in ['TRIAL', 'LOCKED', 'ACTIVATED'] &&
+             data.plan in ['TRIAL_14D', 'LIFETIME'] &&
+             data.isAllowed is bool &&
+             data.trialStartMs is int && data.trialStartMs >= 0 &&
+             data.daysElapsed is int && data.daysElapsed >= 0 &&
+             (!('cafeName' in data) || (data.cafeName is string && data.cafeName.size() <= 100)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             (!('activatedAt' in data) || (data.activatedAt is timestamp && data.activatedAt <= request.time));
+    }
+
+    function isValidCafeOrder(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.status is string && data.status in ['PREPARING', 'READY', 'SERVED'] &&
+             data.totalAmount is number && data.totalAmount >= 0 &&
+             (!('waiterName' in data) || (data.waiterName is string && data.waiterName.size() <= 100)) &&
+             (!('tableLocation' in data) || (data.tableLocation is string && data.tableLocation.size() <= 100));
+    }
+
+    function isApprovedManager() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isManager == true &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approvalStatus == 'approved';
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+             data.phone is string && data.phone.size() <= 40 &&
+             (!('role' in data) || (data.role is string && data.role.size() <= 80)) &&
+             data.isManager is bool &&
+             data.approvalStatus in ['pending', 'approved'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStaffAccount(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             (!('staffUid' in data) || (data.staffUid is string && data.staffUid.size() <= 128)) &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+             data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 40 &&
+             data.role is string && data.role.size() >= 1 && data.role.size() <= 80 &&
+             data.isManager is bool &&
+             data.approvalStatus in ['pending', 'approved'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /app_devices/{deviceId} {
+      // Customer can check their own device doc or an unclaimed pre-allowed device ID created in Firebase Console
+      allow get: if isSignedIn() && isValidDeviceId(deviceId) && (
+        resource == null ||
+        resource.data.userId == request.auth.uid ||
+        (resource.data.userId == '' && resource.data.isAllowed == true)
+      );
+
+      // Clients can only query their own registered devices
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      // Customer app auto-registers its device on trial start with isAllowed strictly locked to false
+      allow create: if isSignedIn() && isValidDeviceId(deviceId) &&
+        isValidAppDevice(incoming()) &&
+        incoming().deviceId == deviceId &&
+        incoming().userId == request.auth.uid &&
+        incoming().isAllowed == false &&
+        incoming().status in ['TRIAL', 'LOCKED'] &&
+        incoming().plan == 'TRIAL_14D' &&
+        !('activatedAt' in incoming()) &&
+        incoming().keys().hasAll(['deviceId', 'userId', 'status', 'plan', 'isAllowed', 'trialStartMs', 'daysElapsed', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['deviceId', 'userId', 'cafeName', 'status', 'plan', 'isAllowed', 'trialStartMs', 'daysElapsed', 'createdAt', 'updatedAt']);
+
+      // Customer app can update trial telemetry (without ever flipping isAllowed -> true)
+      // or claim an unclaimed device doc whose isAllowed was already set to true in Firebase Console
+      allow update: if isSignedIn() && isValidDeviceId(deviceId) &&
+        isValidAppDevice(incoming()) &&
+        incoming().deviceId == existing().deviceId &&
+        incoming().createdAt == existing().createdAt && (
+          (
+            existing().userId == request.auth.uid &&
+            incoming().userId == existing().userId &&
+            incoming().isAllowed == existing().isAllowed &&
+            incoming().plan == existing().plan &&
+            (existing().isAllowed ? incoming().status == existing().status : incoming().status in ['TRIAL', 'LOCKED']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['cafeName', 'status', 'daysElapsed', 'updatedAt'])
+          ) ||
+          (
+            existing().userId == '' &&
+            existing().isAllowed == true &&
+            incoming().userId == request.auth.uid &&
+            incoming().isAllowed == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'cafeName', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        resource == null ||
+        request.auth.uid == userId ||
+        isApprovedManager()
+      );
+      allow list: if isSignedIn() && (
+        isApprovedManager() ||
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        (incoming().approvalStatus == 'pending' || (incoming().isManager == true && incoming().approvalStatus == 'approved')) &&
+        incoming().keys().hasOnly(['userId', 'fullName', 'email', 'phone', 'role', 'isManager', 'approvalStatus', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().keys().hasOnly(['userId', 'fullName', 'email', 'phone', 'role', 'isManager', 'approvalStatus', 'createdAt', 'updatedAt']) && (
+          (request.auth.uid == userId && incoming().approvalStatus == existing().approvalStatus && incoming().isManager == existing().isManager) ||
+          isApprovedManager()
+        );
+      allow delete: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isApprovedManager());
+    }
+
+    match /staff_accounts/{accountId} {
+      allow get: if isSignedIn() && isValidId(accountId) && (
+        resource == null ||
+        resource.data.ownerUid == request.auth.uid ||
+        resource.data.staffUid == request.auth.uid ||
+        isApprovedManager()
+      );
+      allow list: if isSignedIn() && (
+        isApprovedManager() ||
+        resource.data.ownerUid == request.auth.uid ||
+        resource.data.staffUid == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(accountId) &&
+        isValidStaffAccount(incoming()) &&
+        incoming().id == accountId &&
+        incoming().keys().hasOnly(['id', 'ownerUid', 'staffUid', 'fullName', 'email', 'phone', 'role', 'isManager', 'approvalStatus', 'createdAt', 'updatedAt']) && (
+          (isApprovedManager() && incoming().ownerUid == request.auth.uid) ||
+          (incoming().ownerUid == request.auth.uid &&
+           (!('staffUid' in incoming()) || incoming().staffUid == '' || incoming().staffUid == request.auth.uid) &&
+           (incoming().approvalStatus == 'pending' || (incoming().isManager == true && incoming().approvalStatus == 'approved')))
+        );
+      allow update: if isSignedIn() && isValidId(accountId) &&
+        isValidStaffAccount(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().keys().hasOnly(['id', 'ownerUid', 'staffUid', 'fullName', 'email', 'phone', 'role', 'isManager', 'approvalStatus', 'createdAt', 'updatedAt']) && (
+          isApprovedManager() ||
+          (existing().ownerUid == request.auth.uid && incoming().approvalStatus == existing().approvalStatus && incoming().isManager == existing().isManager)
+        );
+      allow delete: if isSignedIn() && isValidId(accountId) && (
+        isApprovedManager() ||
+        existing().ownerUid == request.auth.uid
+      );
+    }
+
+    match /orders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && (resource == null || resource.data.userId == request.auth.uid);
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(orderId) && isValidCafeOrder(incoming()) &&
+        incoming().userId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(orderId) && isValidCafeOrder(incoming()) &&
+        existing().userId == request.auth.uid && incoming().userId == existing().userId;
+      allow delete: if isSignedIn() && isValidId(orderId) && existing().userId == request.auth.uid;
+    }
+  }
+}

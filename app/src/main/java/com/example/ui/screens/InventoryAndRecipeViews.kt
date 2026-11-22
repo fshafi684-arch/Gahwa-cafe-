@@ -8,17 +8,21 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -77,6 +81,7 @@ import com.example.model.InventoryItem
 import com.example.model.MenuItem
 import com.example.model.RecipeItem
 import com.example.ui.CafeViewModel
+import com.example.ui.theme.AdaptiveContainer
 import com.example.ui.theme.GahwaCardBg
 import com.example.ui.theme.GahwaCardInnerBg
 import com.example.ui.theme.GahwaDialogBg
@@ -88,6 +93,7 @@ import com.example.ui.theme.GahwaTextPrimary
 import com.example.ui.theme.GahwaTextSecondary
 import com.example.ui.theme.HbCaramel
 import com.example.ui.theme.HbDarkRoast
+import com.example.ui.theme.ProvideSafeTextToolbar
 import com.example.ui.theme.HbFrothWhite
 import com.example.ui.theme.HbWarmCream
 import kotlinx.coroutines.launch
@@ -129,10 +135,18 @@ fun RawInventoryTabContent(
     inventory.count { it.isLowStock || it.isOutOfStock }
   }
 
-  LazyColumn(
-    modifier = modifier.fillMaxSize(),
-    verticalArrangement = Arrangement.spacedBy(14.dp)
-  ) {
+  AdaptiveContainer(modifier = modifier.fillMaxSize()) { spec ->
+    Box(
+      modifier = Modifier.fillMaxSize(),
+      contentAlignment = Alignment.TopCenter
+    ) {
+      LazyColumn(
+        modifier = Modifier
+          .widthIn(max = 1120.dp)
+          .fillMaxWidth()
+          .fillMaxHeight(),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+      ) {
     // Inventory Valuation & Alert Summary Banner
     item {
       Card(
@@ -276,13 +290,39 @@ fun RawInventoryTabContent(
     }
 
     // Inventory Cards List
-    items(filteredInventory, key = { it.itemName }) { item ->
-      InventoryItemRowCard(
-        item = item,
-        onRestock = { restockTarget = item },
-        onEdit = { editTarget = item },
-        onDelete = { deleteTarget = item }
-      )
+    if (spec.isTabletOrWide) {
+      items(filteredInventory.chunked(2), key = { row -> row.joinToString("-") { it.itemName } }) { rowItems ->
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Max),
+          horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+          rowItems.forEach { item ->
+            InventoryItemRowCard(
+              item = item,
+              onRestock = { restockTarget = item },
+              onEdit = { editTarget = item },
+              onDelete = { deleteTarget = item },
+              modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+            )
+          }
+          if (rowItems.size == 1) {
+            Spacer(modifier = Modifier.weight(1f))
+          }
+        }
+      }
+    } else {
+      items(filteredInventory, key = { it.itemName }) { item ->
+        InventoryItemRowCard(
+          item = item,
+          onRestock = { restockTarget = item },
+          onEdit = { editTarget = item },
+          onDelete = { deleteTarget = item }
+        )
+      }
     }
 
     // Under the Inventory Table: Prominent Add Inventory Card & Action
@@ -346,6 +386,8 @@ fun RawInventoryTabContent(
     item {
       Spacer(modifier = Modifier.height(30.dp))
     }
+  }
+  }
   }
 
   // Dialogs
@@ -435,13 +477,14 @@ private fun InventoryItemRowCard(
   item: InventoryItem,
   onRestock: () -> Unit,
   onEdit: () -> Unit,
-  onDelete: () -> Unit
+  onDelete: () -> Unit,
+  modifier: Modifier = Modifier
 ) {
   val isLow = item.isLowStock
   val isOut = item.isOutOfStock
 
   Card(
-    modifier = Modifier
+    modifier = modifier
       .fillMaxWidth()
       .clickable(onClick = onEdit)
       .testTag("inventory_item_${item.itemName}"),
@@ -630,10 +673,18 @@ fun RecipeMatrixTabContent(
     }
   }
 
-  LazyColumn(
-    modifier = modifier.fillMaxSize(),
-    verticalArrangement = Arrangement.spacedBy(14.dp)
-  ) {
+  AdaptiveContainer(modifier = modifier.fillMaxSize()) { spec ->
+    Box(
+      modifier = Modifier.fillMaxSize(),
+      contentAlignment = Alignment.TopCenter
+    ) {
+      LazyColumn(
+        modifier = Modifier
+          .widthIn(max = 1120.dp)
+          .fillMaxWidth()
+          .fillMaxHeight(),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+      ) {
     // Header Banner
     item {
       Card(
@@ -698,157 +749,330 @@ fun RecipeMatrixTabContent(
     }
 
     // Menu Item Recipes
-    items(filteredMenuItems, key = { it.id }) { menuItem ->
-      val itemRecipes = recipesByMenuItem[menuItem.id] ?: emptyList()
+    if (spec.isTabletOrWide) {
+      items(filteredMenuItems.chunked(2), key = { row -> row.joinToString("-") { it.id } }) { rowItems ->
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Max),
+          horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+          rowItems.forEach { menuItem ->
+            val itemRecipes = recipesByMenuItem[menuItem.id] ?: emptyList()
 
-      // Calculate total COGS from linked recipes
-      var calculatedCogs = 0.0
-      itemRecipes.forEach { rec ->
-        val inv = inventoryMap[rec.inventoryItemName]
-        if (inv != null) {
-          calculatedCogs += rec.quantityNeeded * inv.unitCost
-        }
-      }
-      val effectiveCogs = if (calculatedCogs > 0) calculatedCogs else menuItem.costPrice
-      val netProfit = (menuItem.price - effectiveCogs).coerceAtLeast(0.0)
-      val marginPercent = if (menuItem.price > 0) (netProfit / menuItem.price) * 100.0 else 0.0
-
-      Card(
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("recipe_matrix_item_${menuItem.id}"),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
-        border = BorderStroke(1.dp, GahwaSolidCardBorder)
-      ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-          // Top Row: Menu name, selling price, COGS and Net Profit
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = menuItem.name,
-                color = GahwaTextPrimary,
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp
-              )
-              Text(
-                text = "ምድብ: ${menuItem.category}",
-                color = GahwaTextMuted,
-                fontSize = 11.sp
-              )
+            var calculatedCogs = 0.0
+            itemRecipes.forEach { rec ->
+              val inv = inventoryMap[rec.inventoryItemName]
+              if (inv != null) {
+                calculatedCogs += rec.quantityNeeded * inv.unitCost
+              }
             }
+            val effectiveCogs = if (calculatedCogs > 0) calculatedCogs else menuItem.costPrice
+            val netProfit = (menuItem.price - effectiveCogs).coerceAtLeast(0.0)
+            val marginPercent = if (menuItem.price > 0) (netProfit / menuItem.price) * 100.0 else 0.0
 
-            Column(horizontalAlignment = Alignment.End) {
-              Text(
-                text = "የመሸጫ ዋጋ: ${menuItem.price.toInt()} ETB",
-                color = GahwaGold,
-                fontWeight = FontWeight.Bold,
-                fontSize = 13.sp
-              )
-              Text(
-                text = "ግብዓት ወጪ (COGS): ${"%,.2f".format(effectiveCogs)} ETB",
-                color = GahwaTextSecondary,
-                fontSize = 11.sp
-              )
-              Text(
-                text = "የተጣራ ትርፍ: +${"%,.2f".format(netProfit)} ETB (${marginPercent.toInt()}%)",
-                color = GahwaGreen,
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp
-              )
-            }
-          }
-
-          Spacer(modifier = Modifier.height(10.dp))
-          HorizontalDivider(color = GahwaSolidCardBorder.copy(alpha = 0.5f))
-          Spacer(modifier = Modifier.height(8.dp))
-
-          // Linked Ingredients header
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Text(
-              text = "የሚያስፈልጉ ግብዓቶች / ቅመሞች (${itemRecipes.size}):",
-              color = GahwaTextSecondary,
-              fontWeight = FontWeight.SemiBold,
-              fontSize = 12.sp
-            )
-            Button(
-              onClick = { linkingMenuItem = menuItem },
-              colors = ButtonDefaults.buttonColors(containerColor = HbWarmCream),
-              shape = RoundedCornerShape(10.dp),
-              contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+            Card(
+              modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .testTag("recipe_matrix_item_${menuItem.id}"),
+              shape = RoundedCornerShape(16.dp),
+              colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
+              border = BorderStroke(1.dp, GahwaSolidCardBorder)
             ) {
-              Icon(Icons.Default.Add, contentDescription = "Add Ingredient", tint = HbDarkRoast, modifier = Modifier.size(13.dp))
-              Spacer(modifier = Modifier.width(3.dp))
-              Text("ግብዓት ጨምር", fontSize = 11.sp, color = HbDarkRoast, fontWeight = FontWeight.Bold)
-            }
-          }
-
-          if (itemRecipes.isEmpty()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-              text = "ምንም የተያያዘ ግብዓት የለም (መደበኛ 45% ወጪ ይገመታል)",
-              color = Color(0xFFD97706),
-              fontSize = 11.sp
-            )
-          } else {
-            Spacer(modifier = Modifier.height(6.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-              itemRecipes.forEach { rec ->
-                val inv = inventoryMap[rec.inventoryItemName]
-                val unit = inv?.unit ?: "units"
-                val lineCost = if (inv != null) rec.quantityNeeded * inv.unitCost else 0.0
-
+              Column(modifier = Modifier.padding(14.dp)) {
                 Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(GahwaCardInnerBg)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                  modifier = Modifier.fillMaxWidth(),
                   horizontalArrangement = Arrangement.SpaceBetween,
-                  verticalAlignment = Alignment.CenterVertically
+                  verticalAlignment = Alignment.Top
                 ) {
-                  Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Link, contentDescription = null, tint = HbCaramel, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
+                  Column(modifier = Modifier.weight(1f)) {
                     Text(
-                      text = "${rec.inventoryItemName}: ",
+                      text = menuItem.name,
                       color = GahwaTextPrimary,
-                      fontWeight = FontWeight.Medium,
-                      fontSize = 12.sp
+                      fontWeight = FontWeight.Bold,
+                      fontSize = 15.sp
                     )
                     Text(
-                      text = "${rec.quantityNeeded} $unit",
+                      text = "ምድብ: ${menuItem.category}",
+                      color = GahwaTextMuted,
+                      fontSize = 11.sp
+                    )
+                  }
+
+                  Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                      text = "የመሸጫ ዋጋ: ${menuItem.price.toInt()} ETB",
                       color = GahwaGold,
+                      fontWeight = FontWeight.Bold,
+                      fontSize = 13.sp
+                    )
+                    Text(
+                      text = "ግብዓት ወጪ (COGS): ${"%,.2f".format(effectiveCogs)} ETB",
+                      color = GahwaTextSecondary,
+                      fontSize = 11.sp
+                    )
+                    Text(
+                      text = "የተጣራ ትርፍ: +${"%,.2f".format(netProfit)} ETB (${marginPercent.toInt()}%)",
+                      color = GahwaGreen,
                       fontWeight = FontWeight.Bold,
                       fontSize = 12.sp
                     )
                   }
+                }
 
-                  Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                      text = "${"%,.2f".format(lineCost)} ETB",
-                      color = GahwaTextMuted,
-                      fontSize = 11.sp
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    IconButton(
-                      onClick = {
-                        viewModel.removeRecipe(menuItem.id, rec.inventoryItemName)
-                        scope.launch {
-                          snackbarHostState.showSnackbar("ግብዓት '${rec.inventoryItemName}' ተነስቷል")
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = GahwaSolidCardBorder.copy(alpha = 0.5f))
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically
+                ) {
+                  Text(
+                    text = "የሚያስፈልጉ ግብዓቶች / ቅመሞች (${itemRecipes.size}):",
+                    color = GahwaTextSecondary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp
+                  )
+                  Button(
+                    onClick = { linkingMenuItem = menuItem },
+                    colors = ButtonDefaults.buttonColors(containerColor = HbWarmCream),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                  ) {
+                    Icon(Icons.Default.Add, contentDescription = "Add Ingredient", tint = HbDarkRoast, modifier = Modifier.size(13.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("ግብዓት ጨምር", fontSize = 11.sp, color = HbDarkRoast, fontWeight = FontWeight.Bold)
+                  }
+                }
+
+                if (itemRecipes.isEmpty()) {
+                  Spacer(modifier = Modifier.height(4.dp))
+                  Text(
+                    text = "ምንም የተያያዘ ግብዓት የለም (መደበኛ 45% ወጪ ይገመታል)",
+                    color = Color(0xFFD97706),
+                    fontSize = 11.sp
+                  )
+                } else {
+                  Spacer(modifier = Modifier.height(6.dp))
+                  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    itemRecipes.forEach { rec ->
+                      val inv = inventoryMap[rec.inventoryItemName]
+                      val unit = inv?.unit ?: "units"
+                      val lineCost = if (inv != null) rec.quantityNeeded * inv.unitCost else 0.0
+
+                      Row(
+                        modifier = Modifier
+                          .fillMaxWidth()
+                          .clip(RoundedCornerShape(8.dp))
+                          .background(GahwaCardInnerBg)
+                          .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                      ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                          Icon(Icons.Default.Link, contentDescription = null, tint = HbCaramel, modifier = Modifier.size(14.dp))
+                          Spacer(modifier = Modifier.width(6.dp))
+                          Text(
+                            text = "${rec.inventoryItemName}: ",
+                            color = GahwaTextPrimary,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 12.sp
+                          )
+                          Text(
+                            text = "${rec.quantityNeeded} $unit",
+                            color = GahwaGold,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                          )
                         }
-                      },
-                      modifier = Modifier.size(20.dp)
-                    ) {
-                      Icon(Icons.Default.Close, contentDescription = "Remove", tint = Color(0xFFEF4444), modifier = Modifier.size(13.dp))
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                          Text(
+                            text = "${"%,.2f".format(lineCost)} ETB",
+                            color = GahwaTextMuted,
+                            fontSize = 11.sp
+                          )
+                          Spacer(modifier = Modifier.width(6.dp))
+                          IconButton(
+                            onClick = {
+                              viewModel.removeRecipe(menuItem.id, rec.inventoryItemName)
+                              scope.launch {
+                                snackbarHostState.showSnackbar("ግብዓት '${rec.inventoryItemName}' ተነስቷል")
+                              }
+                            },
+                            modifier = Modifier.size(20.dp)
+                          ) {
+                            Icon(Icons.Default.Close, contentDescription = "Remove", tint = Color(0xFFEF4444), modifier = Modifier.size(13.dp))
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          if (rowItems.size == 1) {
+            Spacer(modifier = Modifier.weight(1f))
+          }
+        }
+      }
+    } else {
+      items(filteredMenuItems, key = { it.id }) { menuItem ->
+        val itemRecipes = recipesByMenuItem[menuItem.id] ?: emptyList()
+
+        // Calculate total COGS from linked recipes
+        var calculatedCogs = 0.0
+        itemRecipes.forEach { rec ->
+          val inv = inventoryMap[rec.inventoryItemName]
+          if (inv != null) {
+            calculatedCogs += rec.quantityNeeded * inv.unitCost
+          }
+        }
+        val effectiveCogs = if (calculatedCogs > 0) calculatedCogs else menuItem.costPrice
+        val netProfit = (menuItem.price - effectiveCogs).coerceAtLeast(0.0)
+        val marginPercent = if (menuItem.price > 0) (netProfit / menuItem.price) * 100.0 else 0.0
+
+        Card(
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("recipe_matrix_item_${menuItem.id}"),
+          shape = RoundedCornerShape(16.dp),
+          colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
+          border = BorderStroke(1.dp, GahwaSolidCardBorder)
+        ) {
+          Column(modifier = Modifier.padding(14.dp)) {
+            // Top Row: Menu name, selling price, COGS and Net Profit
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.Top
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = menuItem.name,
+                  color = GahwaTextPrimary,
+                  fontWeight = FontWeight.Bold,
+                  fontSize = 15.sp
+                )
+                Text(
+                  text = "ምድብ: ${menuItem.category}",
+                  color = GahwaTextMuted,
+                  fontSize = 11.sp
+                )
+              }
+
+              Column(horizontalAlignment = Alignment.End) {
+                Text(
+                  text = "የመሸጫ ዋጋ: ${menuItem.price.toInt()} ETB",
+                  color = GahwaGold,
+                  fontWeight = FontWeight.Bold,
+                  fontSize = 13.sp
+                )
+                Text(
+                  text = "ግብዓት ወጪ (COGS): ${"%,.2f".format(effectiveCogs)} ETB",
+                  color = GahwaTextSecondary,
+                  fontSize = 11.sp
+                )
+                Text(
+                  text = "የተጣራ ትርፍ: +${"%,.2f".format(netProfit)} ETB (${marginPercent.toInt()}%)",
+                  color = GahwaGreen,
+                  fontWeight = FontWeight.Bold,
+                  fontSize = 12.sp
+                )
+              }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = GahwaSolidCardBorder.copy(alpha = 0.5f))
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Linked Ingredients header
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Text(
+                text = "የሚያስፈልጉ ግብዓቶች / ቅመሞች (${itemRecipes.size}):",
+                color = GahwaTextSecondary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp
+              )
+              Button(
+                onClick = { linkingMenuItem = menuItem },
+                colors = ButtonDefaults.buttonColors(containerColor = HbWarmCream),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+              ) {
+                Icon(Icons.Default.Add, contentDescription = "Add Ingredient", tint = HbDarkRoast, modifier = Modifier.size(13.dp))
+                Spacer(modifier = Modifier.width(3.dp))
+                Text("ግብዓት ጨምር", fontSize = 11.sp, color = HbDarkRoast, fontWeight = FontWeight.Bold)
+              }
+            }
+
+            if (itemRecipes.isEmpty()) {
+              Spacer(modifier = Modifier.height(4.dp))
+              Text(
+                text = "ምንም የተያያዘ ግብዓት የለም (መደበኛ 45% ወጪ ይገመታል)",
+                color = Color(0xFFD97706),
+                fontSize = 11.sp
+              )
+            } else {
+              Spacer(modifier = Modifier.height(6.dp))
+              Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                itemRecipes.forEach { rec ->
+                  val inv = inventoryMap[rec.inventoryItemName]
+                  val unit = inv?.unit ?: "units"
+                  val lineCost = if (inv != null) rec.quantityNeeded * inv.unitCost else 0.0
+
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clip(RoundedCornerShape(8.dp))
+                      .background(GahwaCardInnerBg)
+                      .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                  ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                      Icon(Icons.Default.Link, contentDescription = null, tint = HbCaramel, modifier = Modifier.size(14.dp))
+                      Spacer(modifier = Modifier.width(6.dp))
+                      Text(
+                        text = "${rec.inventoryItemName}: ",
+                        color = GahwaTextPrimary,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp
+                      )
+                      Text(
+                        text = "${rec.quantityNeeded} $unit",
+                        color = GahwaGold,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                      )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                      Text(
+                        text = "${"%,.2f".format(lineCost)} ETB",
+                        color = GahwaTextMuted,
+                        fontSize = 11.sp
+                      )
+                      Spacer(modifier = Modifier.width(6.dp))
+                      IconButton(
+                        onClick = {
+                          viewModel.removeRecipe(menuItem.id, rec.inventoryItemName)
+                          scope.launch {
+                            snackbarHostState.showSnackbar("ግብዓት '${rec.inventoryItemName}' ተነስቷል")
+                          }
+                        },
+                        modifier = Modifier.size(20.dp)
+                      ) {
+                        Icon(Icons.Default.Close, contentDescription = "Remove", tint = Color(0xFFEF4444), modifier = Modifier.size(13.dp))
+                      }
                     }
                   }
                 }
@@ -862,6 +1086,8 @@ fun RecipeMatrixTabContent(
     item {
       Spacer(modifier = Modifier.height(24.dp))
     }
+  }
+  }
   }
 
   // Link Ingredient to Recipe Dialog
@@ -906,7 +1132,11 @@ fun AddInventoryItemDialog(
       Text("አዲስ የጥሬ ዕቃ ክምችት መዝግብ", color = GahwaTextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
     },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      ProvideSafeTextToolbar {
+      Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState())
+      ) {
         OutlinedTextField(
           value = name,
           onValueChange = { name = it },
@@ -950,6 +1180,7 @@ fun AddInventoryItemDialog(
           )
         }
       }
+      }
     },
     confirmButton = {
       Button(
@@ -990,7 +1221,11 @@ fun QuickRestockDialog(
       Text("ክምችት ጨምር / ሙላ: ${item.itemName}", color = GahwaTextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
     },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      ProvideSafeTextToolbar {
+      Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState())
+      ) {
         Text(
           text = "የአሁን ክምችት: ${item.currentStock} ${item.unit} • ገደብ: ${item.lowStockThreshold} ${item.unit}",
           color = GahwaTextMuted,
@@ -1022,6 +1257,7 @@ fun QuickRestockDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("restock_amount_input")
         )
+      }
       }
     },
     confirmButton = {
@@ -1079,7 +1315,11 @@ fun EditInventoryItemDialog(
       }
     },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      ProvideSafeTextToolbar {
+      Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState())
+      ) {
         OutlinedTextField(
           value = name,
           onValueChange = { name = it },
@@ -1145,6 +1385,7 @@ fun EditInventoryItemDialog(
           )
         }
       }
+      }
     },
     confirmButton = {
       Button(
@@ -1193,7 +1434,11 @@ fun LinkRecipeIngredientDialog(
       Text("ግብዓት ከአዘገጃጀት ጋር አገናኝ", color = GahwaTextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
     },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      ProvideSafeTextToolbar {
+      Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState())
+      ) {
         Text(
           text = "ለሜኑ: '${menuItem.name}'",
           color = GahwaGold,
@@ -1237,6 +1482,7 @@ fun LinkRecipeIngredientDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("recipe_quantity_input")
         )
+      }
       }
     },
     confirmButton = {

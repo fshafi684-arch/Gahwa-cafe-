@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.model.CafeOrder
 import com.example.model.PaymentMethod
 import com.example.model.PaymentStatus
@@ -68,6 +70,7 @@ import com.example.ui.theme.HbCaramel
 import com.example.ui.theme.HbDarkRoast
 import com.example.ui.theme.HbFrothWhite
 import com.example.ui.theme.HbWarmCream
+import com.example.ui.theme.ProvideSafeTextToolbar
 
 @Composable
 fun PaymentProcessingDialog(
@@ -85,14 +88,19 @@ fun PaymentProcessingDialog(
   val changeAmount = (tenderedAmount - orderTotal).coerceAtLeast(0.0)
   val isCashSufficient = tenderedAmount >= orderTotal
 
-  Dialog(onDismissRequest = onDismiss) {
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties = DialogProperties(usePlatformDefaultWidth = false)
+  ) {
+    ProvideSafeTextToolbar {
     Surface(
       shape = RoundedCornerShape(24.dp),
       color = HbWarmCream,
       border = BorderStroke(1.5.dp, Color(0xFFDEC3A6)),
       modifier = Modifier
         .fillMaxWidth()
-        .padding(vertical = 16.dp)
+        .padding(horizontal = 24.dp, vertical = 16.dp)
+        .widthIn(max = 540.dp)
     ) {
       Column(
         modifier = Modifier
@@ -666,6 +674,7 @@ fun PaymentProcessingDialog(
           }
         }
       }
+    }
     }
   }
 }

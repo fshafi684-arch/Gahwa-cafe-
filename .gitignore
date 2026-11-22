@@ -20,3 +20,6 @@ debug.keystore
 # APK Distribution
 !apk-distribution/
 !apk-distribution/**
+
+# Firebase Emulator Logs
+*-debug.log

@@ -2,6 +2,9 @@ package com.example.ui.charts
 
 import android.graphics.Paint
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -32,6 +35,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -344,6 +348,19 @@ fun RechartsBarChart(
   val rawMax = points.maxOfOrNull { it.totalRevenue } ?: 100.0
   val maxVal = if (rawMax <= 0.0) 1000.0 else roundUpToNiceNumber(rawMax)
 
+  // Requirement 4: Bars grow from height 0 to target height using ease-out over 600ms
+  val animProgress = remember { Animatable(0f) }
+  LaunchedEffect(points) {
+    animProgress.snapTo(0f)
+    animProgress.animateTo(
+      targetValue = 1f,
+      animationSpec = tween(
+        durationMillis = 600,
+        easing = FastOutSlowInEasing
+      )
+    )
+  }
+
   Box(
     modifier = modifier
       .fillMaxWidth()
@@ -440,8 +457,9 @@ fun RechartsBarChart(
         val leftX = centerX - barWidth / 2f
         val isSelected = selectedIndex == index
 
-        val dineInHeight = (point.dineInRevenue / maxVal).toFloat().coerceIn(0f, 1f) * plotHeight
-        val takeawayHeight = (point.takeawayRevenue / maxVal).toFloat().coerceIn(0f, 1f) * plotHeight
+        val progress = animProgress.value
+        val dineInHeight = ((point.dineInRevenue / maxVal).toFloat().coerceIn(0f, 1f) * plotHeight) * progress
+        val takeawayHeight = ((point.takeawayRevenue / maxVal).toFloat().coerceIn(0f, 1f) * plotHeight) * progress
         val totalHeight = dineInHeight + takeawayHeight
 
         val baselineY = padTop + plotHeight

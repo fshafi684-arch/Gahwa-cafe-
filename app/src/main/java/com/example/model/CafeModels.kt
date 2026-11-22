@@ -1,12 +1,73 @@
 package com.example.model
 
+enum class CloudSyncStatus {
+  CONNECTED,
+  LOCAL_ONLY,
+  CONNECTING,
+  ERROR
+}
+
 enum class Portal {
+  ONBOARDING,
   HOME,
   MANAGER,
   WAITER,
   CHEF,
   CASHIER,
   REVENUE_DASHBOARD
+}
+
+enum class LicenseAccessStatus {
+  TRIAL_ACTIVE,
+  LOCKED_EXPIRED,
+  LOCKED_TAMPERED,
+  LIFETIME_ACTIVATED
+}
+
+data class DeviceLicenseState(
+  val deviceId: String = "",
+  val status: LicenseAccessStatus = LicenseAccessStatus.TRIAL_ACTIVE,
+  val trialStartMs: Long = 0L,
+  val maxSeenClockMs: Long = 0L,
+  val trialDurationDays: Int = 14,
+  val daysElapsed: Int = 0,
+  val daysRemaining: Int = 14,
+  val isClockTamperDetected: Boolean = false,
+  val isLifetimeActivated: Boolean = false,
+  val activatedAtMs: Long? = null,
+  val activatedBy: String? = null,
+  val lastCloudSyncMs: Long? = null
+) {
+  val isLocked: Boolean
+    get() = !isLifetimeActivated && (status == LicenseAccessStatus.LOCKED_EXPIRED || status == LicenseAccessStatus.LOCKED_TAMPERED)
+}
+
+const val APPROVAL_STATUS_PENDING = "pending"
+const val APPROVAL_STATUS_APPROVED = "approved"
+const val MSG_WAITING_FOR_ADMIN_APPROVAL = "Waiting for Admin Approval • የስራ አስኪያጅ ፈቃድ በመጠበቅ ላይ ነው"
+
+data class UserProfile(
+  val fullName: String = "",
+  val email: String = "",
+  val phone: String = "",
+  val role: String = "Waitstaff / አስተናጋጅ",
+  val isLoggedIn: Boolean = false,
+  val approvalStatus: String = APPROVAL_STATUS_APPROVED
+)
+
+data class RegisteredStaffAccount(
+  val id: String,
+  val fullName: String,
+  val email: String,
+  val role: String,
+  val pin: String,
+  val phone: String = "",
+  val approvalStatus: String = APPROVAL_STATUS_PENDING,
+  val staffUid: String = "",
+  val createdAt: Long = System.currentTimeMillis(),
+  val lastLoginAt: Long = System.currentTimeMillis()
+) {
+  val isApproved: Boolean get() = approvalStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)
 }
 
 enum class CashierTab(val title: String, val amharic: String) {
@@ -37,7 +98,7 @@ enum class ManagerTab(val title: String) {
   MENU("የምግብ ዝርዝር"),
   STOCK_PROFIT("ክምችት & ትርፍ"),
   MONTHLY_GRAPH("የገቢ ዳሽቦርድ"),
-  SECURITY("የይለፍ ቃል / ሴኪዩሪቲ")
+  SECURITY("ሰራተኞች እና ይለፍ ቃል")
 }
 
 enum class OrderStatus(val label: String) {
@@ -207,6 +268,7 @@ data class WaiterProfile(
   val initial: String,
   val section: String = "ውስጥ", // "ውስጥ" (Main room) or "ውጪ" (Open Space)
   val pin: String = "1111",
+  val phone: String = "",
   val ordersServedToday: Int = 0,
   val revenueGenerated: Double = 0.0,
   val isStarOfTheDay: Boolean = false,

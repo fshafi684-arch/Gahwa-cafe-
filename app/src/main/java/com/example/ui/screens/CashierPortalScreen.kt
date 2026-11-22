@@ -18,8 +18,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -47,8 +53,6 @@ import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -91,8 +95,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.CloudSyncStatus
-import com.example.data.wifi.WifiSyncState
+import com.example.model.CloudSyncStatus
 import com.example.model.BankDepositRecord
 import com.example.model.CafeOrder
 import com.example.model.CashierProfile
@@ -100,6 +103,7 @@ import com.example.model.CashierTab
 import com.example.model.PaymentMethod
 import com.example.model.PaymentStatus
 import com.example.ui.CafeViewModel
+import com.example.ui.theme.AdaptiveContainer
 import com.example.ui.theme.GahwaAmberBg
 import com.example.ui.theme.GahwaAmberBorder
 import com.example.ui.theme.GahwaAmberText
@@ -123,6 +127,7 @@ import com.example.ui.theme.HbCaramel
 import com.example.ui.theme.HbDarkRoast
 import com.example.ui.theme.HbFrothWhite
 import com.example.ui.theme.HbWarmCream
+import com.example.ui.theme.ProvideSafeTextToolbar
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -132,17 +137,12 @@ import java.util.Locale
 @Composable
 fun CashierPortalScreen(
   viewModel: CafeViewModel,
-  onBackToHome: () -> Unit
+  onBackToHome: () -> Unit,
+  modifier: Modifier = Modifier
 ) {
   val isCashierAuthenticated by viewModel.isCashierAuthenticated.collectAsState()
 
-  if (!isCashierAuthenticated) {
-    CashierPasscodeScreen(
-      viewModel = viewModel,
-      onNavigateBack = onBackToHome
-    )
-    return
-  }
+  // Cashier passcode requirement removed per user request - opens directly
 
   BackHandler {
     onBackToHome()
@@ -151,8 +151,9 @@ fun CashierPortalScreen(
   val orders by viewModel.orders.collectAsState()
   val cashiers by viewModel.cashiers.collectAsState()
   val selectedCashier by viewModel.selectedCashier.collectAsState()
+  val currentUser by viewModel.currentUser.collectAsState()
+  val activeCashierName = selectedCashier?.name ?: currentUser.fullName.ifBlank { "Cashier (ካሼር)" }
   val syncStatus by viewModel.syncStatus.collectAsState()
-  val wifiState by viewModel.wifiSyncState.collectAsState()
   val pendingSyncCount by viewModel.pendingSyncCount.collectAsState()
   val isSyncingPendingOrders by viewModel.isSyncingPendingOrders.collectAsState()
 
@@ -178,20 +179,28 @@ fun CashierPortalScreen(
   val totalVerifiedAmount = verifiedOrders.sumOf { it.total }
   val totalOrdersAmount = orders.sumOf { it.total }
 
-  Box(
-    modifier = Modifier
+  AdaptiveContainer(
+    modifier = modifier
       .fillMaxSize()
       .background(GahwaCoffeeVignette)
-  ) {
-    Column(modifier = Modifier.fillMaxSize()) {
+  ) { spec ->
+    Box(
+      modifier = Modifier.fillMaxSize(),
+      contentAlignment = Alignment.TopCenter
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .widthIn(max = 1280.dp)
+      ) {
       // Top Navigation Header
       CashierHeader(
         selectedCashier = selectedCashier,
+        activeCashierName = activeCashierName,
         cashiers = cashiers,
         onSelectCashier = { viewModel.setSelectedCashier(it) },
         formattedTime = formattedTime,
         syncStatus = syncStatus,
-        wifiState = wifiState,
         onBack = onBackToHome,
         onLock = { viewModel.lockCashierPortal() }
       )
@@ -205,68 +214,6 @@ fun CashierPortalScreen(
         totalCount = orders.size,
         totalAmount = totalOrdersAmount
       )
-
-      // Offline Cache & Auto-Sync Notification Banner
-      if (pendingSyncCount > 0 || isSyncingPendingOrders) {
-        Box(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (isSyncingPendingOrders) GahwaGreenBg else GahwaAmberBg)
-            .border(BorderStroke(1.dp, if (isSyncingPendingOrders) GahwaGreenBorder else GahwaAmberBorder), RoundedCornerShape(10.dp))
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-          ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              modifier = Modifier.weight(1f)
-            ) {
-              Icon(
-                imageVector = if (isSyncingPendingOrders) Icons.Default.CloudSync else Icons.Default.CloudOff,
-                contentDescription = null,
-                tint = if (isSyncingPendingOrders) GahwaGreenText else GahwaAmberText,
-                modifier = Modifier.size(20.dp)
-              )
-              Spacer(modifier = Modifier.width(8.dp))
-              Column {
-                Text(
-                  text = if (isSyncingPendingOrders) "ወደ Firestore በመላክ ላይ ነው... (Syncing to Cloud)"
-                         else "$pendingSyncCount ትዕዛዞች በስልኩ ተቀምጠዋል (Cached Offline)",
-                  fontSize = 12.sp,
-                  fontWeight = FontWeight.Bold,
-                  color = if (isSyncingPendingOrders) GahwaGreenText else GahwaAmberText
-                )
-                Text(
-                  text = if (isSyncingPendingOrders) "የትዕዛዞች መረጃ እየተመሳሰለ ነው"
-                         else "ኢንተርኔት ሲመለስ ራሱ በራስ ሰር ወደ Firestore ይላካል (Auto-Sync upon reconnect)",
-                  fontSize = 10.5.sp,
-                  color = HbDarkRoast
-                )
-              }
-            }
-            if (syncStatus == CloudSyncStatus.CONNECTED && !isSyncingPendingOrders) {
-              OutlinedButton(
-                onClick = { viewModel.syncPendingOrdersToCloud() },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(8.dp)
-              ) {
-                Text(
-                  text = "አሁን ላክ (Sync)",
-                  fontSize = 11.sp,
-                  fontWeight = FontWeight.Bold,
-                  color = HbCaramel
-                )
-              }
-            }
-          }
-        }
-      }
 
       // Tabs: Order Verification Pipeline
       TabRow(
@@ -336,8 +283,9 @@ fun CashierPortalScreen(
           CashierTab.PENDING -> {
             PendingOrdersView(
               orders = pendingOrders,
+              isTabletOrWide = spec.isTabletOrWide,
               onVerifyOrderToKitchen = { order ->
-                viewModel.verifyOrderByCashier(order.id, selectedCashier.name)
+                viewModel.verifyOrderByCashier(order.id, activeCashierName)
                 scope.launch {
                   snackbarHostState.showSnackbar("ትዕዛዝ #${order.orderNumber} ተረጋገጠ! በቀጥታ ወደ ሼፍ ክፍል ተልኳል።")
                 }
@@ -346,29 +294,33 @@ fun CashierPortalScreen(
           }
 
           CashierTab.VERIFIED -> {
-            VerifiedOrdersView(orders = verifiedOrders)
+            VerifiedOrdersView(
+              orders = verifiedOrders,
+              isTabletOrWide = spec.isTabletOrWide
+            )
           }
         }
       }
-    }
+      }
 
-    SnackbarHost(
-      hostState = snackbarHostState,
-      modifier = Modifier
-        .align(Alignment.BottomCenter)
-        .padding(bottom = 16.dp)
-    )
+      SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .padding(bottom = 16.dp)
+      )
+    }
   }
 }
 
 @Composable
 private fun CashierHeader(
-  selectedCashier: CashierProfile,
+  selectedCashier: CashierProfile?,
+  activeCashierName: String,
   cashiers: List<CashierProfile>,
   onSelectCashier: (CashierProfile) -> Unit,
   formattedTime: String,
   syncStatus: CloudSyncStatus,
-  wifiState: WifiSyncState,
   onBack: () -> Unit,
   onLock: () -> Unit = {}
 ) {
@@ -466,7 +418,7 @@ private fun CashierHeader(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-              text = selectedCashier.name.takeWhile { it != '(' }.trim(),
+              text = activeCashierName.takeWhile { it != '(' }.trim(),
               fontSize = 12.sp,
               fontWeight = FontWeight.Bold,
               color = HbDarkRoast
@@ -478,27 +430,40 @@ private fun CashierHeader(
             onDismissRequest = { showCashierMenu = false },
             modifier = Modifier.background(HbFrothWhite)
           ) {
-            cashiers.forEach { cashier ->
+            if (cashiers.isEmpty()) {
               DropdownMenuItem(
                 text = {
-                  Column {
-                    Text(
-                      text = cashier.name,
-                      color = if (cashier.id == selectedCashier.id) HbCaramel else HbDarkRoast,
-                      fontWeight = if (cashier.id == selectedCashier.id) FontWeight.Bold else FontWeight.Normal
-                    )
-                    Text(
-                      text = cashier.role,
-                      fontSize = 11.sp,
-                      color = GahwaTextMuted
-                    )
-                  }
+                  Text(
+                    text = "No other registered cashiers",
+                    fontSize = 12.sp,
+                    color = GahwaTextMuted
+                  )
                 },
-                onClick = {
-                  onSelectCashier(cashier)
-                  showCashierMenu = false
-                }
+                onClick = { showCashierMenu = false }
               )
+            } else {
+              cashiers.forEach { cashier ->
+                DropdownMenuItem(
+                  text = {
+                    Column {
+                      Text(
+                        text = cashier.name,
+                        color = if (cashier.id == selectedCashier?.id) HbCaramel else HbDarkRoast,
+                        fontWeight = if (cashier.id == selectedCashier?.id) FontWeight.Bold else FontWeight.Normal
+                      )
+                      Text(
+                        text = cashier.role,
+                        fontSize = 11.sp,
+                        color = GahwaTextMuted
+                      )
+                    }
+                  },
+                  onClick = {
+                    onSelectCashier(cashier)
+                    showCashierMenu = false
+                  }
+                )
+              }
             }
           }
         }
@@ -648,6 +613,7 @@ private fun MetricItemCard(
 @Composable
 private fun PendingOrdersView(
   orders: List<CafeOrder>,
+  isTabletOrWide: Boolean = false,
   onVerifyOrderToKitchen: (CafeOrder) -> Unit
 ) {
   if (orders.isEmpty()) {
@@ -694,6 +660,20 @@ private fun PendingOrdersView(
             textAlign = TextAlign.Center
           )
         }
+      }
+    }
+  } else if (isTabletOrWide) {
+    LazyVerticalGrid(
+      columns = GridCells.Adaptive(minSize = 340.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      contentPadding = PaddingValues(bottom = 24.dp)
+    ) {
+      items(orders, key = { it.id }) { order ->
+        PendingOrderCard(
+          order = order,
+          onVerifyOrderToKitchen = { onVerifyOrderToKitchen(order) }
+        )
       }
     }
   } else {
@@ -979,7 +959,10 @@ private fun PendingOrderCard(
 // Tab 2: Verified Orders View
 // -----------------------------------------------------------------------------------------
 @Composable
-private fun VerifiedOrdersView(orders: List<CafeOrder>) {
+private fun VerifiedOrdersView(
+  orders: List<CafeOrder>,
+  isTabletOrWide: Boolean = false
+) {
   if (orders.isEmpty()) {
     Box(
       modifier = Modifier.fillMaxSize(),
@@ -991,9 +974,11 @@ private fun VerifiedOrdersView(orders: List<CafeOrder>) {
         fontSize = 14.sp
       )
     }
-  } else {
-    LazyColumn(
-      verticalArrangement = Arrangement.spacedBy(10.dp),
+  } else if (isTabletOrWide) {
+    LazyVerticalGrid(
+      columns = GridCells.Adaptive(minSize = 340.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
       contentPadding = PaddingValues(bottom = 24.dp)
     ) {
       items(orders, key = { it.id }) { order ->
@@ -1114,6 +1099,127 @@ private fun VerifiedOrdersView(orders: List<CafeOrder>) {
         }
       }
     }
+  } else {
+    LazyColumn(
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+      contentPadding = PaddingValues(bottom = 24.dp)
+    ) {
+      items(orders, key = { it.id }) { order ->
+        Card(
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(16.dp),
+          colors = CardDefaults.cardColors(containerColor = HbWarmCream),
+          border = BorderStroke(1.dp, GahwaGreenBorder)
+        ) {
+          Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                  text = "ትዕዛዝ #${order.orderNumber}",
+                  fontSize = 16.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = HbDarkRoast
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                if (order.isTakeaway) {
+                  Text(
+                    text = "(የታሸገ)",
+                    fontSize = 12.sp,
+                    color = GahwaAmberText,
+                    fontWeight = FontWeight.SemiBold
+                  )
+                } else {
+                  Text(
+                    text = "(ጠረጴዛ ${order.tableNumber})",
+                    fontSize = 12.sp,
+                    color = GahwaTextMuted
+                  )
+                }
+              }
+
+              Box(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(6.dp))
+                  .background(GahwaGreenBg)
+                  .border(BorderStroke(1.dp, GahwaGreenBorder), RoundedCornerShape(6.dp))
+                  .padding(horizontal = 8.dp, vertical = 3.dp)
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Restaurant,
+                    contentDescription = null,
+                    tint = GahwaGreenText,
+                    modifier = Modifier.size(13.dp)
+                  )
+                  Text(
+                    text = "ወደ ኩሽና ተልኳል",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = GahwaGreenText
+                  )
+                }
+              }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(GahwaCardInnerBg)
+                .padding(8.dp),
+              verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+              order.items.forEach { item ->
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                  Text(
+                    text = "${item.quantity}x ${item.name}",
+                    fontSize = 12.sp,
+                    color = HbDarkRoast
+                  )
+                  Text(
+                    text = "${"%,.2f".format(item.totalPrice)} ብር",
+                    fontSize = 12.sp,
+                    color = GahwaTextMuted
+                  )
+                }
+              }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Text(
+                text = "አረጋጋጭ ካሼር: ${order.cashierVerifiedBy ?: "ዋና ካሼር"} • አስተናጋጅ: ${order.waiterName}",
+                fontSize = 11.5.sp,
+                color = GahwaTextMuted
+              )
+              Text(
+                text = "ጠቅላላ: ${"%,.2f".format(order.total)} ብር",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = HbDarkRoast
+              )
+            }
+          }
+        }
+      }
+    }
   }
 }
 
@@ -1141,11 +1247,14 @@ fun CashierPasscodeScreen(
   Box(
     modifier = modifier
       .fillMaxSize()
-      .background(GahwaCoffeeVignette)
+      .background(GahwaCoffeeVignette),
+    contentAlignment = Alignment.TopCenter
   ) {
     Column(
       modifier = Modifier
         .fillMaxSize()
+        .widthIn(max = 480.dp)
+        .verticalScroll(rememberScrollState())
         .padding(horizontal = 24.dp, vertical = 20.dp),
       horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1488,7 +1597,11 @@ private fun CashierForgotPasswordDialog(
       }
     },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      ProvideSafeTextToolbar {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+      ) {
         Text(
           text = "የካሼር የሚስጥር ቁጥር ለመቀየር ወይም ዳግም ለማስጀመር የስራ አስኪያጁን (Manager) PIN ያስገቡ።",
           color = HbDarkRoast,
@@ -1536,6 +1649,7 @@ private fun CashierForgotPasswordDialog(
             fontWeight = FontWeight.Medium
           )
         }
+      }
       }
     },
     confirmButton = {
@@ -1611,7 +1725,11 @@ private fun BankTransferVerificationDialog(
       }
     },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      ProvideSafeTextToolbar {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
         Text(
           text = "ትዕዛዝ #${order.orderNumber} • ${if (order.isTakeaway) "የታሸገ" else "ጠረጴዛ ${order.tableNumber}"}",
           color = HbCaramel,
@@ -1703,6 +1821,7 @@ private fun BankTransferVerificationDialog(
           modifier = Modifier.fillMaxWidth()
         )
       }
+      }
     },
     confirmButton = {
       Button(
@@ -1784,7 +1903,11 @@ private fun RecordBankDepositDialog(
       }
     },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      ProvideSafeTextToolbar {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
         Text(
           text = "ጥሬ ገንዘብ ወደ ካፌው ባንክ ሂሳብ ገቢ መደረጉን መመዝገቢያ",
           fontSize = 12.sp,
@@ -1863,6 +1986,7 @@ private fun RecordBankDepositDialog(
             fontSize = 12.sp
           )
         }
+      }
       }
     },
     confirmButton = {
