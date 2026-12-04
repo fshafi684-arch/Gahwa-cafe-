@@ -19,12 +19,26 @@
       },
       "required": ["deviceId", "userId", "status", "plan", "isAllowed", "trialStartMs", "daysElapsed", "createdAt", "updatedAt"]
     },
+    "CafeWorkspace": {
+      "title": "Cafe Workspace",
+      "description": "Tenant workspace for an independent cafe sharing the APK, keyed by shareable cafeId code and owned by one Manager",
+      "type": "object",
+      "properties": {
+        "cafeId": { "type": "string", "description": "Unique uppercase join code e.g. GHW-7K2M9" },
+        "cafeName": { "type": "string", "description": "Display name of the cafe" },
+        "managerUid": { "type": "string", "description": "Firebase Auth UID of the cafe Manager" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["cafeId", "cafeName", "managerUid", "createdAt", "updatedAt"]
+    },
     "CafeOrder": {
-      "title": "Cafe Order",
-      "description": "Represents a restaurant or cafe food/beverage order",
+      "title": "Cafe Order & Transaction",
+      "description": "Represents a cafe order and its payment/cashier verification transaction fields synced live across staff and Manager devices within one cafe",
       "type": "object",
       "properties": {
         "id": { "type": "string", "description": "Unique order ID" },
+        "cafeId": { "type": "string", "description": "Tenant cafe identifier" },
         "orderNumber": { "type": "integer", "description": "Daily sequential order number" },
         "tableNumber": { "type": "integer", "description": "Table number" },
         "tableLocation": { "type": "string", "description": "Room/table location" },
@@ -32,37 +46,77 @@
         "status": { "type": "string", "enum": ["PREPARING", "READY", "SERVED"] },
         "totalAmount": { "type": "number", "description": "Total order amount" },
         "totalSalePrice": { "type": "number", "description": "Total order sale price" },
+        "cogs": { "type": "number", "description": "Cost of goods sold" },
+        "netProfit": { "type": "number", "description": "Net order profit" },
         "isTakeaway": { "type": "boolean", "description": "Takeaway flag" },
+        "takeawayFee": { "type": "number", "description": "Takeaway packaging fee" },
         "paymentStatus": { "type": "string", "enum": ["PENDING", "PAID"] },
-        "paymentMethod": { "type": "string" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "TELEBIRR", "CBE_BIRR"] },
+        "amountTendered": { "type": "number", "description": "Cash tendered by customer" },
+        "changeGiven": { "type": "number", "description": "Change returned to customer" },
+        "transactionRef": { "type": "string", "description": "Digital payment transaction reference" },
+        "bankTransferRef": { "type": "string", "description": "Verified bank/Telebirr reference" },
+        "paidAt": { "type": "integer", "description": "Epoch milliseconds when payment completed" },
+        "cashierVerified": { "type": "boolean", "description": "Whether Cashier verified payment/dispatch" },
+        "cashierVerifiedBy": { "type": "string", "description": "Verifying cashier name" },
+        "cashierVerifiedAt": { "type": "integer", "description": "Epoch milliseconds of cashier verification" },
+        "cashierVerificationMethod": { "type": "string", "enum": ["CASH", "TELEBIRR", "CBE_BIRR"] },
+        "cashierNote": { "type": "string", "description": "Optional verification note" },
         "timestamp": { "type": "integer" },
-        "userId": { "type": "string", "description": "UID of author/staff" }
+        "items": { "type": "array", "description": "Ordered line items" },
+        "userId": { "type": "string", "description": "UID of order creator/staff" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on sync (FieldValue.serverTimestamp())" }
       },
-      "required": ["id", "status", "totalAmount", "userId"]
+      "required": ["id", "cafeId", "status", "totalAmount", "userId"]
+    },
+    "BankDeposit": {
+      "title": "Cashier Bank Deposit Transaction",
+      "description": "Cash-to-bank deposit record logged by Cashiers and visible to the cafe's approved Manager",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "cafeId": { "type": "string" },
+        "userId": { "type": "string" },
+        "timestamp": { "type": "integer" },
+        "amount": { "type": "number" },
+        "bankName": { "type": "string" },
+        "accountNumber": { "type": "string" },
+        "referenceNumber": { "type": "string" },
+        "cashierName": { "type": "string" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "cafeId", "userId", "timestamp", "amount", "bankName", "accountNumber", "referenceNumber", "cashierName", "createdAt", "updatedAt"]
     },
     "UserProfile": {
       "title": "User Profile",
-      "description": "Authenticated staff user profile with Firestore approvalStatus gate",
+      "description": "Authenticated staff user profile scoped to a cafe workspace with Firestore approvalStatus gate",
       "type": "object",
       "properties": {
+        "cafeId": { "type": "string" },
+        "cafeName": { "type": "string" },
         "fullName": { "type": "string" },
         "email": { "type": "string" },
         "phone": { "type": "string" },
         "role": { "type": "string" },
         "userId": { "type": "string" },
+        "staffAccountId": { "type": "string" },
         "isManager": { "type": "boolean" },
         "approvalStatus": { "type": "string", "enum": ["pending", "approved"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["fullName", "email", "phone", "userId", "isManager", "approvalStatus", "createdAt", "updatedAt"]
+      "required": ["cafeId", "fullName", "email", "phone", "userId", "isManager", "approvalStatus", "createdAt", "updatedAt"]
     },
     "StaffAccount": {
       "title": "Staff Account Approval Record",
-      "description": "Registered cafe staff member record and Manager approval toggle status",
+      "description": "Registered cafe staff member record and Manager approval toggle status scoped by cafeId",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
+        "cafeId": { "type": "string" },
+        "cafeName": { "type": "string" },
         "ownerUid": { "type": "string" },
         "staffUid": { "type": "string" },
         "fullName": { "type": "string" },
@@ -74,7 +128,96 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "ownerUid", "fullName", "email", "phone", "role", "isManager", "approvalStatus", "createdAt", "updatedAt"]
+      "required": ["id", "cafeId", "ownerUid", "fullName", "email", "phone", "role", "isManager", "approvalStatus", "createdAt", "updatedAt"]
+    },
+    "ServewareRecord": {
+      "title": "Serveware Control Record",
+      "description": "Tracks dishes, cups, forks, spoons, and juice glasses issued per dine-in order, collected by waiter, and verified by cashier",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "cafeId": { "type": "string" },
+        "userId": { "type": "string" },
+        "orderId": { "type": "string" },
+        "orderNumber": { "type": "integer" },
+        "tableNumber": { "type": "integer" },
+        "tableLocation": { "type": "string" },
+        "waiterName": { "type": "string" },
+        "foodSummary": { "type": "string" },
+        "expectedDishes": { "type": "integer" },
+        "expectedCups": { "type": "integer" },
+        "expectedForks": { "type": "integer" },
+        "expectedSpoons": { "type": "integer" },
+        "expectedJuiceGlasses": { "type": "integer" },
+        "waiterDishes": { "type": "integer" },
+        "waiterCups": { "type": "integer" },
+        "waiterForks": { "type": "integer" },
+        "waiterSpoons": { "type": "integer" },
+        "waiterJuiceGlasses": { "type": "integer" },
+        "cashierDishes": { "type": "integer" },
+        "cashierCups": { "type": "integer" },
+        "cashierForks": { "type": "integer" },
+        "cashierSpoons": { "type": "integer" },
+        "cashierJuiceGlasses": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ISSUED", "WAITER_COLLECTED", "CASHIER_VERIFIED"] },
+        "createdAt": { "type": "integer" },
+        "collectedByWaiterAt": { "type": "integer" },
+        "waiterNote": { "type": "string" },
+        "verifiedByCashierName": { "type": "string" },
+        "verifiedAt": { "type": "integer" },
+        "cashierNote": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "cafeId", "userId", "orderId", "orderNumber", "tableNumber", "tableLocation", "waiterName",
+        "foodSummary", "expectedDishes", "expectedCups", "expectedForks", "expectedSpoons", "expectedJuiceGlasses",
+        "waiterDishes", "waiterCups", "waiterForks", "waiterSpoons", "waiterJuiceGlasses",
+        "cashierDishes", "cashierCups", "cashierForks", "cashierSpoons", "cashierJuiceGlasses",
+        "status", "createdAt", "waiterNote", "cashierNote", "updatedAt"
+      ]
+    },
+    "ShiftReconciliation": {
+      "title": "Waiter EOD Shift Payment Reconciliation",
+      "description": "End-of-day waiter shift payment totals, waiter cash count, and Cashier collection verification",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "cafeId": { "type": "string" },
+        "userId": { "type": "string" },
+        "waiterId": { "type": "string" },
+        "waiterName": { "type": "string" },
+        "dateLabel": { "type": "string" },
+        "totalOrders": { "type": "integer" },
+        "totalRevenue": { "type": "number" },
+        "cashOrdersCount": { "type": "integer" },
+        "cashRevenue": { "type": "number" },
+        "telebirrOrdersCount": { "type": "integer" },
+        "telebirrRevenue": { "type": "number" },
+        "cbeOrdersCount": { "type": "integer" },
+        "cbeRevenue": { "type": "number" },
+        "takeawayFees": { "type": "number" },
+        "unpaidOrdersCount": { "type": "integer" },
+        "unpaidRevenue": { "type": "number" },
+        "countedCash": { "type": "number" },
+        "discrepancy": { "type": "number" },
+        "isSubmitted": { "type": "boolean" },
+        "submittedTimestamp": { "type": "integer" },
+        "note": { "type": "string" },
+        "cashierVerified": { "type": "boolean" },
+        "cashierVerifiedBy": { "type": "string" },
+        "cashierVerifiedAt": { "type": "integer" },
+        "collectedCashByCashier": { "type": "number" },
+        "verifiedDigitalAmount": { "type": "number" },
+        "cashierNote": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "cafeId", "userId", "waiterId", "waiterName", "dateLabel", "totalOrders", "totalRevenue",
+        "cashOrdersCount", "cashRevenue", "telebirrOrdersCount", "telebirrRevenue",
+        "cbeOrdersCount", "cbeRevenue", "takeawayFees", "unpaidOrdersCount", "unpaidRevenue",
+        "countedCash", "discrepancy", "isSubmitted", "note", "cashierVerified",
+        "collectedCashByCashier", "verifiedDigitalAmount", "cashierNote", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -82,17 +225,33 @@
       "schema": { "$ref": "#/entities/AppDevice" },
       "description": "Per-device 14-day trial registration and Firebase Console isAllowed lifetime unlock flag"
     },
+    "/cafes/{cafeId}": {
+      "schema": { "$ref": "#/entities/CafeWorkspace" },
+      "description": "Independent cafe tenant workspace keyed by Cafe Join Code and owned by one Manager"
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Staff user profile with pending/approved status"
+      "description": "Staff user profile with cafeId and pending/approved status"
     },
     "/staff_accounts/{accountId}": {
       "schema": { "$ref": "#/entities/StaffAccount" },
-      "description": "Staff accounts managed and approved/revoked by the Manager"
+      "description": "Staff accounts managed and approved/revoked by their cafe's Manager"
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/CafeOrder" },
-      "description": "Real-time orders queue scoped by cafe userId"
+      "description": "Real-time orders & payment transactions scoped to cafeId and readable/manageable across devices by approved cafe staff/Manager"
+    },
+    "/bank_deposits/{depositId}": {
+      "schema": { "$ref": "#/entities/BankDeposit" },
+      "description": "Cashier bank deposit transactions synced live to their cafe's approved Manager"
+    },
+    "/serveware_records/{recordId}": {
+      "schema": { "$ref": "#/entities/ServewareRecord" },
+      "description": "Serveware tracking records issued per dine-in order, collected by waiter, and verified by Cashier/Manager within the same cafe"
+    },
+    "/shift_reconciliations/{reconId}": {
+      "schema": { "$ref": "#/entities/ShiftReconciliation" },
+      "description": "End-of-day waiter shift payment reconciliations collected and verified by Cashier/Manager within the same cafe"
     }
   }
 }

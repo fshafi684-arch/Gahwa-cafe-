@@ -7,7 +7,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
 import com.example.data.CafeRepository
+import com.example.data.RemoteStaffAccount
 import com.example.model.APPROVAL_STATUS_APPROVED
 import com.example.model.APPROVAL_STATUS_PENDING
 import com.example.model.MSG_WAITING_FOR_ADMIN_APPROVAL
@@ -154,7 +156,7 @@ class AuthSecurityTest {
   }
 
   @Test
-  fun `onboarding login UI blocks pending user with Waiting for Admin Approval message`() {
+  fun `onboarding login UI uses Google Sign-In and blocks pending user with Waiting for Admin Approval message`() {
     val repo = CafeRepository()
     runBlocking {
       repo.registerUser(
@@ -180,10 +182,20 @@ class AuthSecurityTest {
     composeTestRule.onNodeWithTag("onboarding_landing_signin_btn").performClick()
     composeTestRule.waitForIdle()
 
-    // Try logging in with registered phone number and password while status is pending
-    composeTestRule.onNodeWithTag("login_email_input").performScrollTo().performTextInput("0911223344")
-    composeTestRule.onNodeWithTag("login_password_input").performScrollTo().performTextInput("1234")
-    composeTestRule.onNodeWithTag("login_submit_button").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("google_sign_in_button")
+      .performScrollTo()
+      .assertIsDisplayed()
+    composeTestRule.onNodeWithTag("login_goto_register_btn")
+      .performScrollTo()
+      .assertIsDisplayed()
+
+    // Pending account verification sets Waiting for Admin Approval banner on Login screen
+    viewModel.loginUser(
+      email = "0911223344",
+      pin = "1234",
+      onSuccess = { completed = true },
+      onError = {}
+    )
     composeTestRule.waitForIdle()
 
     assertFalse("Pending staff must not complete onboarding", completed)
@@ -196,7 +208,7 @@ class AuthSecurityTest {
   }
 
   @Test
-  fun `onboarding register UI requires both phone and email and displays pending approval message for new staff`() {
+  fun `onboarding register UI captures phone, role, and cafe code or name and blocks Google Sign-Up until valid`() {
     val repo = CafeRepository()
     runBlocking {
       repo.registerUser(
@@ -204,7 +216,10 @@ class AuthSecurityTest {
         email = "manager@gahwacafe.com",
         role = "Manager (ስራ አስኪያጅ)",
         pin = "5555",
-        phone = "0911000011"
+        phone = "0911000011",
+        cafeId = "GHW-CAFE1",
+        cafeName = "First Cafe",
+        createNewCafe = true
       )
     }
     val viewModel = CafeViewModel(repo)
@@ -223,29 +238,164 @@ class AuthSecurityTest {
     composeTestRule.onNodeWithTag("onboarding_landing_signup_btn").performClick()
     composeTestRule.waitForIdle()
 
-    // Manager role chip is hidden once the single Manager is registered
-    composeTestRule.onNodeWithTag("register_role_manager_chip").assertDoesNotExist()
+    // Scroll vertical form to bring role & section rows into viewport before testing horizontal role chip
+    composeTestRule.onNodeWithTag("register_waiter_section_ውስጥ").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("register_waiter_section_ውጪ").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("register_role_manager_chip").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("register_cafe_code_input").performScrollTo().assertIsDisplayed()
 
-    // Attempt signup without phone -> blocked
-    composeTestRule.onNodeWithTag("register_name_input").performScrollTo().performTextInput("Waiter Two")
-    composeTestRule.onNodeWithTag("register_email_input").performScrollTo().performTextInput("waiter2@gahwacafe.com")
-    composeTestRule.onNodeWithTag("register_password_input").performScrollTo().performTextInput("4321")
-    composeTestRule.onNodeWithTag("register_submit_button").performScrollTo().performClick()
+    // Attempt Google Sign-Up without phone -> blocked with validation banner
+    composeTestRule.onNodeWithTag("google_sign_up_button").performScrollTo().performClick()
     composeTestRule.waitForIdle()
     assertFalse("Missing phone must block registration", completed)
-
-    // Provide valid phone + email -> registers as pending and shows Waiting for Admin Approval banner
-    composeTestRule.onNodeWithTag("register_phone_input").performScrollTo().performTextInput("0944556677")
-    composeTestRule.onNodeWithTag("register_submit_button").performScrollTo().performClick()
-    composeTestRule.waitForIdle()
-
-    assertFalse("New pending staff must not enter portal directly before Manager approval", completed)
-    composeTestRule.onNodeWithTag("waiting_for_admin_approval_banner")
+    composeTestRule.onNodeWithTag("register_error_banner")
       .performScrollTo()
       .assertIsDisplayed()
-    assertEquals(
-      APPROVAL_STATUS_PENDING,
-      repo.registeredAccounts.value.first { it.email == "waiter2@gahwacafe.com" }.approvalStatus
+
+    // Provide valid phone without Cafe Join Code -> blocks with error banner
+    composeTestRule.onNodeWithTag("register_phone_input").performScrollTo().performTextInput("0944556677")
+    composeTestRule.onNodeWithTag("google_sign_up_button").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    assertFalse("Missing cafe join code must block staff self-registration", completed)
+    composeTestRule.onNodeWithTag("register_error_banner")
+      .performScrollTo()
+      .assertIsDisplayed()
+
+    // Scroll back up to the role chips row before clicking Manager chip
+    composeTestRule.onNodeWithTag("register_phone_input").performScrollTo()
+    composeTestRule.onNodeWithTag("register_role_manager_chip").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("register_cafe_name_input").performScrollTo().assertIsDisplayed()
+
+    // Provide Cafe Name + uncheck terms -> still blocks with error banner
+    composeTestRule.onNodeWithTag("register_cafe_name_input").performScrollTo().performTextInput("Second Cafe")
+    composeTestRule.onNodeWithTag("register_terms_checkbox").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("google_sign_up_button").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    assertFalse("Unchecked terms must block registration", completed)
+    composeTestRule.onNodeWithTag("register_error_banner")
+      .performScrollTo()
+      .assertIsDisplayed()
+  }
+
+  @Test
+  fun `remote staff merge syncs multi-device accounts and preserves unsynced local manager approval`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    val repo = CafeRepository()
+    repo.initDatabase(context)
+
+    // Remote staff registered on another device arrives via Firestore sync
+    val remoteWaiter = RemoteStaffAccount(
+      id = "acc_remote_waiter",
+      staffUid = "uid_remote_waiter",
+      fullName = "Blen Remote",
+      email = "blen.remote@gahwacafe.com",
+      phone = "0955667788",
+      role = "Waitstaff / አስተናጋጅ",
+      isManager = false,
+      approvalStatus = APPROVAL_STATUS_PENDING
     )
+    repo.mergeRemoteStaffAccounts(listOf(remoteWaiter))
+
+    val imported = repo.registeredAccounts.value.firstOrNull { it.email == "blen.remote@gahwacafe.com" }
+    assertTrue("Remote staff account should appear in Manager dashboard list", imported != null)
+    assertEquals(APPROVAL_STATUS_PENDING, imported?.approvalStatus)
+
+    // Manager approves locally while signed in via Phone/Email + Password (without Google auth)
+    assertTrue(repo.setUserApprovalStatus(imported!!.id, APPROVAL_STATUS_APPROVED).isSuccess)
+    assertEquals(
+      APPROVAL_STATUS_APPROVED,
+      repo.registeredAccounts.value.first { it.email == "blen.remote@gahwacafe.com" }.approvalStatus
+    )
+
+    // Even if a stale 'pending' snapshot arrives before cloud sync flushes, local Manager approval is preserved
+    repo.mergeRemoteStaffAccounts(listOf(remoteWaiter))
+    assertEquals(
+      APPROVAL_STATUS_APPROVED,
+      repo.registeredAccounts.value.first { it.email == "blen.remote@gahwacafe.com" }.approvalStatus
+    )
+  }
+
+  @Test
+  fun `multi-cafe isolation pre-approves manager-added staff and clears old tenant data on cafe switch while preserving license vault`() {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    val licensePrefs = context.getSharedPreferences("gahwa_license_vault", android.content.Context.MODE_PRIVATE)
+    licensePrefs.edit().putString("test_license_marker", "keep_me").commit()
+
+    val repo = CafeRepository()
+    repo.initDatabase(context)
+
+    val mgrOne = runBlocking {
+      repo.registerUser(
+        fullName = "Bole Owner",
+        email = "bole.owner@gahwacafe.com",
+        role = "Manager (ስራ አስኪያጅ)",
+        pin = "4444",
+        phone = "0911110001",
+        cafeId = "GHW-BOLE1",
+        cafeName = "Bole Brew",
+        createNewCafe = true
+      )
+    }
+    assertTrue(mgrOne.isSuccess)
+    assertEquals("GHW-BOLE1", repo.activeCafeId.value)
+    assertEquals("Bole Brew", repo.activeCafeName.value)
+
+    // Registering a second Manager inside the SAME cafe must fail
+    val secondMgrSameCafe = runBlocking {
+      repo.registerUser(
+        fullName = "Duplicate Owner",
+        email = "dup@gahwacafe.com",
+        role = "Manager (ስራ አስኪያጅ)",
+        pin = "5555",
+        phone = "0911110002",
+        cafeId = "GHW-BOLE1",
+        cafeName = "Bole Brew",
+        createNewCafe = false
+      )
+    }
+    assertTrue(secondMgrSameCafe.isFailure)
+
+    // Manager pre-adds a Waiter -> immediately approved and tagged with Cafe 1's ID
+    val vm = CafeViewModel(repo)
+    var addedProfile: com.example.model.UserProfile? = null
+    var addError: String? = null
+    vm.registerStaffByManager(
+      fullName = "Hanna Waiter",
+      email = "hanna@gahwacafe.com",
+      phone = "0922220001",
+      role = "Waitstaff / አስተናጋጅ",
+      pin = "7777",
+      onSuccess = { addedProfile = it },
+      onError = { addError = it }
+    )
+    val deadline = System.currentTimeMillis() + 5_000L
+    while (addedProfile == null && addError == null && System.currentTimeMillis() < deadline) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      Thread.sleep(25)
+    }
+    assertNull("Manager add staff failed: $addError", addError)
+    assertEquals(APPROVAL_STATUS_APPROVED, addedProfile?.approvalStatus)
+    assertEquals("GHW-BOLE1", addedProfile?.cafeId)
+    assertTrue(repo.registeredAccounts.value.any { it.email == "hanna@gahwacafe.com" && it.isApproved })
+
+    // Switching to a separate Cafe 2 creates a clean isolated workspace without deleting the license vault
+    val mgrTwo = runBlocking {
+      repo.registerUser(
+        fullName = "Piassa Owner",
+        email = "piassa.owner@gahwacafe.com",
+        role = "Manager (ስራ አስኪያጅ)",
+        pin = "6666",
+        phone = "0933330001",
+        cafeId = "GHW-PIAS2",
+        cafeName = "Piassa Coffee",
+        createNewCafe = true
+      )
+    }
+    assertTrue(mgrTwo.isSuccess)
+    assertEquals("GHW-PIAS2", repo.activeCafeId.value)
+    assertEquals("Piassa Coffee", repo.activeCafeName.value)
+    assertFalse("Cafe 1 accounts must be isolated out after switching to Cafe 2", repo.registeredAccounts.value.any { it.email == "hanna@gahwacafe.com" })
+    assertEquals("keep_me", licensePrefs.getString("test_license_marker", null))
   }
 }

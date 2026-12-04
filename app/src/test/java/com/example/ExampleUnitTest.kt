@@ -7,6 +7,8 @@ import com.example.ui.CafeViewModel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -197,5 +199,391 @@ class ExampleUnitTest {
     val phoneLogin = repository.authenticateUser("0911001111", "4321")
     assertTrue("Approved waiter should sign in with phone and PIN", phoneLogin.isSuccess)
     assertEquals("Abebe Kebede", phoneLogin.getOrNull()?.fullName)
+  }
+
+  @Test
+  fun testRemoteStaffMergeAndApprovalSync() = runBlocking {
+    val repository = CafeRepository()
+    val remotePending = com.example.data.RemoteStaffAccount(
+      id = "acc_remote_1",
+      staffUid = "uid_remote_1",
+      fullName = "Blen Remote",
+      email = "blen@gahwacafe.com",
+      phone = "0955667788",
+      role = "Waitstaff / አስተናጋጅ",
+      isManager = false,
+      approvalStatus = com.example.model.APPROVAL_STATUS_PENDING
+    )
+    repository.mergeRemoteStaffAccounts(listOf(remotePending))
+    assertEquals(1, repository.registeredAccounts.value.size)
+    assertEquals(
+      com.example.model.APPROVAL_STATUS_PENDING,
+      repository.registeredAccounts.value.first().approvalStatus
+    )
+
+    // Manager approves locally without Google auth connected
+    assertTrue(
+      repository.setUserApprovalStatus("acc_remote_1", com.example.model.APPROVAL_STATUS_APPROVED).isSuccess
+    )
+    assertEquals(
+      com.example.model.APPROVAL_STATUS_APPROVED,
+      repository.registeredAccounts.value.first().approvalStatus
+    )
+
+    // Merging updated remote snapshot updates cleanly without creating duplicate rows
+    val remoteApproved = remotePending.copy(approvalStatus = com.example.model.APPROVAL_STATUS_APPROVED)
+    repository.mergeRemoteStaffAccounts(listOf(remoteApproved))
+    assertEquals(1, repository.registeredAccounts.value.size)
+    assertEquals(
+      com.example.model.APPROVAL_STATUS_APPROVED,
+      repository.registeredAccounts.value.first().approvalStatus
+    )
+  }
+
+  @Test
+  fun testServewareCalculationWaiterCollectionAndCashierVerification() = runBlocking {
+    val repository = CafeRepository()
+    val viewModel = CafeViewModel(repository)
+
+    // 1. Dine-in order: 2x Pasta (2 dishes, 2 forks), 1x Buna coffee (1 cup, 1 spoon), 1x Mango Juice (1 juiceGlass, 1 spoon)
+    val dineInOrder = repository.createOrder(
+      tableNumber = 3,
+      tableLocation = "In (እዚህ የሚበላ)",
+      waiterName = "Zehara",
+      items = listOf(
+        OrderItem(menuItemId = "m18", name = "Pasta with Sauce (ፓስታ)", quantity = 2, unitPrice = 150.0),
+        OrderItem(menuItemId = "m1", name = "coffee (ቡና)", quantity = 1, unitPrice = 35.0),
+        OrderItem(menuItemId = "m60", name = "Mango Juice (ማንጎ ጁስ)", quantity = 1, unitPrice = 90.0)
+      ),
+      isTakeaway = false
+    )
+
+    // 2. Takeaway order -> 0 expected serveware, no record created
+    repository.createOrder(
+      tableNumber = 0,
+      tableLocation = "Out (ይዞ የሚወጣ)",
+      waiterName = "Zehara",
+      items = listOf(
+        OrderItem(menuItemId = "m1", name = "coffee (ቡና)", quantity = 2, unitPrice = 35.0, isPackaged = true, packagedQuantity = 2)
+      ),
+      isTakeaway = true,
+      takeawayFee = 20.0
+    )
+
+    assertEquals(1, viewModel.servewareRecords.value.size)
+    val rec = viewModel.servewareRecords.value.first()
+    assertEquals(dineInOrder.id, rec.orderId)
+    assertEquals(com.example.model.ServewareStatus.ISSUED, rec.status)
+    assertEquals(2, rec.expected.dishes)
+    assertEquals(1, rec.expected.cups)
+    assertEquals(2, rec.expected.forks)
+    assertEquals(2, rec.expected.spoons)
+    assertEquals(1, rec.expected.juiceGlasses)
+    assertEquals(8, rec.expected.totalPieces)
+
+    // 3. Waiter collects & returns (reports 1 spoon missing)
+    val collected = rec.expected.copy(spoons = 1)
+    viewModel.collectServewareByWaiter(rec.id, collected, note = "1 spoon left on counter")
+    val afterWaiter = viewModel.servewareRecords.value.first()
+    assertEquals(com.example.model.ServewareStatus.WAITER_COLLECTED, afterWaiter.status)
+    assertEquals(1, afterWaiter.waiterCollected.spoons)
+
+    // 4. Cashier verifies returned serveware with 1 spoon missing
+    viewModel.verifyServewareByCashier(rec.id, "Meron Cashier", collected, note = "Confirmed 1 spoon missing")
+    val verified = viewModel.servewareRecords.value.first()
+    assertEquals(com.example.model.ServewareStatus.CASHIER_VERIFIED, verified.status)
+    assertEquals("Meron Cashier", verified.verifiedByCashierName)
+    assertEquals(1, verified.missingSpoons)
+    assertEquals(1, verified.totalMissing)
+    assertTrue(verified.hasDiscrepancy)
+  }
+
+  @Test
+  fun testWaiterEodSubmissionAndCashierPaymentCollectionVerification() = runBlocking {
+    val repository = CafeRepository()
+    val viewModel = CafeViewModel(repository)
+
+    // Waiter Hana completes 1 Cash order (200 ETB) and 1 Telebirr order (150 ETB)
+    val cashOrder = repository.createOrder(
+      tableNumber = 1,
+      tableLocation = "Main room",
+      waiterName = "Hana",
+      items = listOf(OrderItem("m30", "Tegabino", 1, 200.0))
+    )
+    repository.verifyPaymentByCashier(cashOrder.id, "Meron", com.example.model.PaymentMethod.CASH)
+    repository.processPayment(cashOrder.id, com.example.model.PaymentMethod.CASH, 200.0, 0.0)
+
+    val telebirrOrder = repository.createOrder(
+      tableNumber = 2,
+      tableLocation = "Main room",
+      waiterName = "Hana",
+      items = listOf(OrderItem("m18", "Pasta", 1, 150.0))
+    )
+    repository.verifyPaymentByCashier(telebirrOrder.id, "Meron", com.example.model.PaymentMethod.TELEBIRR)
+    repository.processPayment(telebirrOrder.id, com.example.model.PaymentMethod.TELEBIRR, 150.0, 0.0, "TB-901")
+
+    // Waiter submits EOD reconciliation
+    val recon = viewModel.getShiftReconciliation("Hana", customCountedCash = 200.0)
+    assertEquals(200.0, recon.cashRevenue, 0.01)
+    assertEquals(150.0, recon.telebirrRevenue, 0.01)
+    assertEquals(350.0, recon.expectedCollectedTotal, 0.01)
+    viewModel.submitShiftReconciliation(recon)
+
+    // Cashier collects 190 ETB cash (-10 variance) & verifies 150 ETB digital
+    viewModel.verifyWaiterShiftByCashier(
+      waiterName = "Hana",
+      cashierName = "Meron",
+      collectedCash = 190.0,
+      verifiedDigitalAmount = 150.0,
+      note = "10 ETB change coin shortage"
+    )
+
+    val allRecons = viewModel.getAllWaitersShiftReconciliations()
+    val hanaRecon = allRecons.first { it.waiterName == "Hana" }
+    assertTrue(hanaRecon.cashierVerified)
+    assertEquals("Meron", hanaRecon.cashierVerifiedBy)
+    assertEquals(190.0, hanaRecon.collectedCashByCashier, 0.01)
+    assertEquals(150.0, hanaRecon.verifiedDigitalAmount, 0.01)
+    assertEquals(-10.0, hanaRecon.cashierCashVariance, 0.01)
+    assertEquals("10 ETB change coin shortage", hanaRecon.cashierNote)
+  }
+
+  @Test
+  fun testPdfReportIncludesPerWaiterDailyServedItemsBreakdown() {
+    val now = System.currentTimeMillis()
+    val orders = listOf(
+      com.example.model.CafeOrder(
+        id = "o1",
+        orderNumber = 1,
+        tableNumber = 1,
+        tableLocation = "Main room",
+        waiterName = "Zehara",
+        timeAgo = "now",
+        items = listOf(
+          OrderItem("m1", "coffee (ቡና)", 3, 40.0, unitCost = 15.0),
+          OrderItem("m30", "Tegabino (ተጋቢኖ)", 1, 200.0, unitCost = 90.0)
+        ),
+        status = OrderStatus.SERVED,
+        timestamp = now,
+        cashierVerified = true
+      ),
+      com.example.model.CafeOrder(
+        id = "o2",
+        orderNumber = 2,
+        tableNumber = 0,
+        tableLocation = "Takeaway",
+        waiterName = "Zehara",
+        timeAgo = "now",
+        items = listOf(
+          OrderItem("m1", "coffee (ቡና)", 2, 40.0, unitCost = 15.0)
+        ),
+        status = OrderStatus.SERVED,
+        timestamp = now,
+        isTakeaway = true,
+        takeawayFee = 20.0,
+        cashierVerified = true
+      ),
+      com.example.model.CafeOrder(
+        id = "o3",
+        orderNumber = 3,
+        tableNumber = 4,
+        tableLocation = "Main room",
+        waiterName = "Blen",
+        timeAgo = "now",
+        items = listOf(
+          OrderItem("m60", "Mango Juice", 2, 100.0, unitCost = 40.0)
+        ),
+        status = OrderStatus.SERVED,
+        timestamp = now,
+        cashierVerified = true
+      )
+    )
+
+    val report = com.example.util.PdfReportExporter.buildReportData(
+      period = com.example.util.ReportPeriod.DAILY,
+      orders = orders,
+      waiters = emptyList()
+    )
+
+    assertEquals(2, report.staffSummary.size)
+    val zehara = report.staffSummary.first { it.name == "Zehara" }
+    assertEquals(2, zehara.ordersCount)
+    assertEquals(1, zehara.dineInCount)
+    assertEquals(1, zehara.takeawayCount)
+    assertEquals(2, zehara.servedItems.size)
+    assertEquals("coffee (ቡና)", zehara.servedItems[0].name)
+    assertEquals(5, zehara.servedItems[0].quantity)
+    assertEquals("Tegabino (ተጋቢኖ)", zehara.servedItems[1].name)
+    assertEquals(1, zehara.servedItems[1].quantity)
+
+    val blen = report.staffSummary.first { it.name == "Blen" }
+    assertEquals(1, blen.ordersCount)
+    assertEquals(1, blen.servedItems.size)
+    assertEquals("Mango Juice", blen.servedItems[0].name)
+    assertEquals(2, blen.servedItems[0].quantity)
+  }
+
+  @Test
+  fun testAddAdditionalServewareToActiveAndVerifiedRecords() = runBlocking {
+    val repository = CafeRepository()
+    val viewModel = CafeViewModel(repository)
+
+    val order = repository.createOrder(
+      tableNumber = 3,
+      tableLocation = "In (እዚህ የሚበላ)",
+      waiterName = "Zehara",
+      items = listOf(OrderItem(menuItemId = "m18", name = "Pasta with Sauce (ፓስታ)", quantity = 1, unitPrice = 150.0)),
+      isTakeaway = false
+    )
+
+    val initialRec = viewModel.servewareRecords.value.first { it.orderId == order.id }
+    assertEquals(1, initialRec.expected.dishes)
+    assertEquals(1, initialRec.expected.forks)
+    assertEquals(0, initialRec.expected.spoons)
+
+    // Customer asks for 1 sharing plate, 2 extra spoons, and 1 water glass
+    val added = viewModel.addAdditionalServewareToRecord(
+      recordId = initialRec.id,
+      additional = com.example.model.ServewareBundle(dishes = 1, spoons = 2, juiceGlasses = 1),
+      note = "Extra sharing dish and water glass"
+    )
+    assertNotNull(added)
+    assertEquals(2, added!!.expected.dishes)
+    assertEquals(1, added.expected.forks)
+    assertEquals(2, added.expected.spoons)
+    assertEquals(1, added.expected.juiceGlasses)
+    assertTrue(added.foodSummary.contains("+ተጨማሪ"))
+
+    // Waiter collects & Cashier verifies all updated items
+    viewModel.collectServewareByWaiter(added.id, added.expected)
+    viewModel.verifyServewareByCashier(added.id, "Meron Cashier", added.expected)
+    val verified = viewModel.servewareRecords.value.first { it.id == added.id }
+    assertEquals(com.example.model.ServewareStatus.CASHIER_VERIFIED, verified.status)
+    assertEquals(0, verified.totalMissing)
+
+    // Adding extra serveware after Cashier already verified creates a supplemental record without altering closed history
+    val supplemental = viewModel.addAdditionalServewareToRecord(
+      recordId = verified.id,
+      additional = com.example.model.ServewareBundle(cups = 1),
+      note = "Late extra cup"
+    )
+    assertNotNull(supplemental)
+    assertNotEquals(verified.id, supplemental!!.id)
+    assertEquals(0, supplemental.orderNumber)
+    assertEquals(1, supplemental.expected.cups)
+    assertEquals(com.example.model.ServewareStatus.ISSUED, supplemental.status)
+    assertEquals(2, viewModel.servewareRecords.value.size)
+  }
+
+  @Test
+  fun testStandaloneIssueExtraServewareWorkflow() = runBlocking {
+    val repository = CafeRepository()
+    val viewModel = CafeViewModel(repository)
+
+    val extraRec = viewModel.issueExtraServeware(
+      tableNumber = 7,
+      tableLocation = "ውጪ (Open Space)",
+      waiterName = "Blen",
+      extra = com.example.model.ServewareBundle(dishes = 2, cups = 1, forks = 2, spoons = 3, juiceGlasses = 2),
+      reason = "Sharing plates & extra water glasses"
+    )
+    assertNotNull(extraRec)
+    assertEquals(0, extraRec!!.orderNumber)
+    assertEquals(7, extraRec.tableNumber)
+    assertEquals(10, extraRec.expected.totalPieces)
+    assertEquals(com.example.model.ServewareStatus.ISSUED, extraRec.status)
+
+    // Waiter collects 9 pieces (1 spoon missing), Cashier verifies
+    val returned = extraRec.expected.copy(spoons = 2)
+    viewModel.collectServewareByWaiter(extraRec.id, returned, note = "1 spoon missing")
+    viewModel.verifyServewareByCashier(extraRec.id, "Meron Cashier", returned, note = "Missing 1 spoon")
+
+    val finalRec = viewModel.servewareRecords.value.first { it.id == extraRec.id }
+    assertEquals(com.example.model.ServewareStatus.CASHIER_VERIFIED, finalRec.status)
+    assertEquals(1, finalRec.missingSpoons)
+    assertEquals(1, finalRec.totalMissing)
+    assertTrue(finalRec.hasDiscrepancy)
+  }
+
+  @Test
+  fun testCustomSharedDishCountAtOrderSubmission() = runBlocking {
+    val repository = CafeRepository()
+    val viewModel = CafeViewModel(repository)
+
+    // Pick 2 pasta + 1 shiro + 1 coffee from menuItems
+    val pasta = viewModel.menuItems.value.first { it.id == "m18" }
+    val shiro = viewModel.menuItems.value.first { it.id == "m30" }
+    val coffee = viewModel.menuItems.value.first { it.id == "m1" }
+
+    viewModel.setTakeaway(false)
+    viewModel.addItemToCart(pasta.id)
+    viewModel.addItemToCart(pasta.id)
+    viewModel.addItemToCart(shiro.id)
+    viewModel.addItemToCart(coffee.id)
+
+    // Auto would expect 3 dishes (2 pasta + 1 shiro), but waiter specifies all served together on 1 dish
+    viewModel.setCustomCartDishes(1)
+    assertEquals(1, viewModel.customCartDishes.value)
+
+    val result = viewModel.submitCurrentOrderWithResult()
+    assertTrue(result is com.example.model.OrderPlacementResult.Success)
+    assertEquals(null, viewModel.customCartDishes.value)
+
+    val rec = viewModel.servewareRecords.value.first()
+    assertEquals(1, rec.expected.dishes)
+    assertEquals(1, rec.expected.cups)
+    assertEquals(2, rec.expected.forks)
+    assertEquals(2, rec.expected.spoons)
+    assertTrue(rec.foodSummary.contains("በ1 ሳህን በጋራ"))
+  }
+
+  @Test
+  fun testPostOrderSharedDishAdjustmentPreventsFalseMissingCount() = runBlocking {
+    val repository = CafeRepository()
+    val viewModel = CafeViewModel(repository)
+
+    val order = repository.createOrder(
+      tableNumber = 4,
+      tableLocation = "In (እዚህ የሚበላ)",
+      waiterName = "Zehara",
+      items = listOf(
+        OrderItem(menuItemId = "m18", name = "Pasta with Sauce (ፓስታ)", quantity = 3, unitPrice = 150.0)
+      ),
+      isTakeaway = false
+    )
+
+    val rec = viewModel.servewareRecords.value.first { it.orderId == order.id }
+    assertEquals(3, rec.expected.dishes)
+    assertEquals(3, rec.expected.forks)
+
+    // Waiter adjusts expected dishes from 3 down to 2 because 3 pasta portions were served on 2 dishes
+    val adjusted = viewModel.updateExpectedServeware(
+      recordId = rec.id,
+      updatedExpected = rec.expected.copy(dishes = 2),
+      note = "Served on 2 shared dishes"
+    )
+    assertNotNull(adjusted)
+    assertEquals(2, adjusted!!.expected.dishes)
+    assertEquals(3, adjusted.expected.forks)
+
+    // Waiter returns 2 dishes & 3 forks; Cashier verifies with 1 dish after recounting -> 0 missing
+    val returnedOneDish = adjusted.expected.copy(dishes = 1)
+    viewModel.collectServewareByWaiter(
+      recordId = adjusted.id,
+      collected = returnedOneDish,
+      expectedOverride = adjusted.expected.copy(dishes = 1)
+    )
+    viewModel.verifyServewareByCashier(
+      recordId = adjusted.id,
+      cashierName = "Meron Cashier",
+      verifiedCounts = returnedOneDish,
+      expectedOverride = adjusted.expected.copy(dishes = 1)
+    )
+
+    val finalRec = viewModel.servewareRecords.value.first { it.id == adjusted.id }
+    assertEquals(1, finalRec.expected.dishes)
+    assertEquals(1, finalRec.cashierVerifiedCounts.dishes)
+    assertEquals(0, finalRec.totalMissing)
+    assertEquals(false, finalRec.hasDiscrepancy)
   }
 }

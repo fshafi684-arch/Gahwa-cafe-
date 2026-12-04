@@ -74,6 +74,7 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -99,14 +100,23 @@ import androidx.compose.ui.unit.sp
 import com.example.model.CafeOrder
 import com.example.model.CafeTable
 import com.example.model.MenuItem
+import com.example.model.OrderItem
+import com.example.model.OrderPlacementResult
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.PaymentStatus
+import com.example.model.ServewareControlRecord
+import com.example.model.ServewareStatus
 import com.example.ui.theme.OrderStatusBadge
 import com.example.model.TableCleanliness
 import com.example.model.WaiterProfile
 import com.example.ui.CafeViewModel
 import com.example.ui.WaiterNavTab
+import com.example.ui.theme.GahwaAmberBorder
+import com.example.ui.theme.GahwaGreenBorder
+import com.example.ui.theme.GahwaRedBg
+import com.example.ui.theme.GahwaRedBorder
+import com.example.ui.theme.GahwaRedText
 import com.example.ui.theme.AdaptiveContainer
 import com.example.ui.theme.GahwaAmberBg
 import com.example.ui.theme.GahwaAmberDisc
@@ -152,6 +162,7 @@ fun WaiterPortalScreen(
   val menuItems by viewModel.menuItems.collectAsState()
   val cart by viewModel.cart.collectAsState()
   val orders by viewModel.orders.collectAsState()
+  val servewareRecords by viewModel.servewareRecords.collectAsState()
   val orderErrorMessage by viewModel.orderErrorMessage.collectAsState()
 
   val snackbarHostState = remember { SnackbarHostState() }
@@ -195,6 +206,12 @@ fun WaiterPortalScreen(
     }
   }
 
+  val pendingServewareCount = remember(servewareRecords, activeWaiter) {
+    servewareRecords.count {
+      it.status == ServewareStatus.ISSUED && doesServewareBelongToWaiter(it.waiterName, activeWaiter)
+    }
+  }
+
   Box(
     modifier = modifier
       .fillMaxSize()
@@ -205,6 +222,7 @@ fun WaiterPortalScreen(
       currentTab = currentTab,
       onTabSelected = { viewModel.setWaiterTab(it) },
       selectedWaiter = activeWaiter,
+      pendingServewareCount = pendingServewareCount,
       onClockOut = { onNavigateBack() },
       snackbarHostState = snackbarHostState
     ) {
@@ -236,6 +254,7 @@ fun WaiterPortalScreen(
             }
             WaiterOrdersQueueView(
               orders = myOrders,
+              servewareRecords = servewareRecords,
               currentWaiter = activeWaiter,
               onProcessPayment = { order ->
                 activePaymentOrder = order
@@ -263,6 +282,15 @@ fun WaiterPortalScreen(
                   }
                 }
               },
+              onBack = {
+                viewModel.setWaiterTab(WaiterNavTab.ORDER)
+              }
+            )
+          }
+          WaiterNavTab.SERVEWARE -> {
+            WaiterServewareView(
+              viewModel = viewModel,
+              currentWaiter = activeWaiter,
               onBack = {
                 viewModel.setWaiterTab(WaiterNavTab.ORDER)
               }
@@ -1505,10 +1533,31 @@ private fun WaiterOrderTakingView(
 
   val isTakeaway by viewModel.isTakeaway.collectAsState()
   val itemPackaging by viewModel.itemPackaging.collectAsState()
+  val customCartDishes by viewModel.customCartDishes.collectAsState()
   val totalPackagedCount = if (isTakeaway) itemPackaging.values.sum() else 0
   val takeawayFee = if (isTakeaway) totalPackagedCount * com.example.model.TAKEAWAY_DRINK_FEE_RATE else 0.0
   val finalTotal = totalCartPrice + takeawayFee
 
+  val autoExpectedServeware = remember(cart, menuItems, isTakeaway, itemPackaging) {
+    val menuMap = menuItems.associateBy { it.id }
+    val previewItems = cart.entries.mapNotNull { (id, qty) ->
+      val m = menuMap[id] ?: return@mapNotNull null
+      val pkg = if (isTakeaway) (itemPackaging[id] ?: 0).coerceIn(0, qty) else 0
+      OrderItem(
+        menuItemId = m.id,
+        name = m.name,
+        quantity = qty,
+        unitPrice = m.price,
+        isPackaged = pkg > 0,
+        packagedQuantity = pkg
+      )
+    }
+    com.example.model.calculateExpectedServeware(previewItems, menuItems, isTakeaway)
+  }
+  val effectiveDishesCount = if (!isTakeaway) (customCartDishes ?: autoExpectedServeware.dishes) else 0
+
+  val orderSubmissionScope = rememberCoroutineScope()
+  var isSubmittingOrder by remember { mutableStateOf(false) }
   var itemPromptPackaging by remember { mutableStateOf<MenuItem?>(null) }
 
   // Packaging Confirmation Dialog for each menu item when Takeaway (Out) is selected
@@ -2072,13 +2121,29 @@ private fun WaiterOrderTakingView(
                   fontSize = 11.5.sp
                 )
               }
+              if (!isTakeaway && (autoExpectedServeware.dishes > 0 || customCartDishes != null)) {
+                CartSharedDishSelector(
+                  autoDishes = autoExpectedServeware.dishes,
+                  effectiveDishes = effectiveDishesCount,
+                  isCustomized = customCartDishes != null && customCartDishes != autoExpectedServeware.dishes,
+                  onDishesChange = { next -> viewModel.setCustomCartDishes(next) },
+                  onResetAuto = { viewModel.setCustomCartDishes(null) }
+                )
+              }
               Button(
                 onClick = {
-                  if (viewModel.submitCurrentOrder()) {
-                    onOrderSubmitted()
+                  if (!isSubmittingOrder) {
+                    isSubmittingOrder = true
+                    orderSubmissionScope.launch {
+                      val res = viewModel.submitCurrentOrderWithResult()
+                      isSubmittingOrder = false
+                      if (res is OrderPlacementResult.Success) {
+                        onOrderSubmitted()
+                      }
+                    }
                   }
                 },
-                enabled = totalCartCount > 0,
+                enabled = totalCartCount > 0 && !isSubmittingOrder,
                 colors = ButtonDefaults.buttonColors(
                   containerColor = if (isTakeaway) HbCaramel else Color(0xFF15803D),
                   contentColor = HbFrothWhite
@@ -2176,70 +2241,206 @@ private fun WaiterOrderTakingView(
             border = BorderStroke(1.dp, Color(0xFF431D0C)),
             modifier = Modifier.fillMaxWidth()
           ) {
-            Row(
+            Column(
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-              Column {
-                Text(
-                  text = if (isTakeaway) {
-                    if (totalPackagedCount > 0 && takeawayFee > 0) {
-                      "$totalCartCount ዕቃዎች • Out (+${takeawayFee.toInt()} ብር ፓኬጅ)"
-                    } else {
-                      "$totalCartCount ዕቃዎች • Out (ያለ ፓኬጅ ክፍያ)"
-                    }
-                  } else {
-                    "$totalCartCount ዕቃዎች • In (እዚህ የሚበላ)"
-                  },
-                  color = HbWarmCream,
-                  fontSize = 12.sp
+              if (!isTakeaway && (autoExpectedServeware.dishes > 0 || customCartDishes != null)) {
+                CartSharedDishSelector(
+                  autoDishes = autoExpectedServeware.dishes,
+                  effectiveDishes = effectiveDishesCount,
+                  isCustomized = customCartDishes != null && customCartDishes != autoExpectedServeware.dishes,
+                  onDishesChange = { next -> viewModel.setCustomCartDishes(next) },
+                  onResetAuto = { viewModel.setCustomCartDishes(null) }
                 )
-                Row(verticalAlignment = Alignment.Bottom) {
-                  Text(
-                    text = "${finalTotal.toInt()} ብር",
-                    color = HbFrothWhite,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                  )
-                  if (isTakeaway && totalPackagedCount > 0 && takeawayFee > 0) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                      text = "(${totalCartPrice.toInt()} + ${takeawayFee.toInt()} ፓኬጅ)",
-                      color = HbWarmCream.copy(alpha = 0.85f),
-                      fontSize = 12.sp,
-                      modifier = Modifier.padding(bottom = 2.dp)
-                    )
-                  }
-                }
               }
 
-              Button(
-                onClick = {
-                  if (viewModel.submitCurrentOrder()) {
-                    onOrderSubmitted()
-                  }
-                },
-                colors = ButtonDefaults.buttonColors(
-                  containerColor = if (isTakeaway) HbCaramel else Color(0xFF15803D),
-                  contentColor = HbFrothWhite
-                ),
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.testTag("send_order_to_kitchen_button")
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
               ) {
-                Text(
-                  text = if (isTakeaway) {
-                    if (totalPackagedCount > 0) "Out (+ፓኬጅ) ላክ" else "Out ትዕዛዝ ላክ"
-                  } else "In ትዕዛዝ ላክ",
-                  fontWeight = FontWeight.Bold,
-                  fontSize = 14.sp
-                )
+                Column {
+                  Text(
+                    text = if (isTakeaway) {
+                      if (totalPackagedCount > 0 && takeawayFee > 0) {
+                        "$totalCartCount ዕቃዎች • Out (+${takeawayFee.toInt()} ብር ፓኬጅ)"
+                      } else {
+                        "$totalCartCount ዕቃዎች • Out (ያለ ፓኬጅ ክፍያ)"
+                      }
+                    } else {
+                      "$totalCartCount ዕቃዎች • In (እዚህ የሚበላ)"
+                    },
+                    color = HbWarmCream,
+                    fontSize = 12.sp
+                  )
+                  Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                      text = "${finalTotal.toInt()} ብር",
+                      color = HbFrothWhite,
+                      fontSize = 20.sp,
+                      fontWeight = FontWeight.Bold
+                    )
+                    if (isTakeaway && totalPackagedCount > 0 && takeawayFee > 0) {
+                      Spacer(modifier = Modifier.width(6.dp))
+                      Text(
+                        text = "(${totalCartPrice.toInt()} + ${takeawayFee.toInt()} ፓኬጅ)",
+                        color = HbWarmCream.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(bottom = 2.dp)
+                      )
+                    }
+                  }
+                }
+
+                Button(
+                  onClick = {
+                    if (!isSubmittingOrder) {
+                      isSubmittingOrder = true
+                      orderSubmissionScope.launch {
+                        val res = viewModel.submitCurrentOrderWithResult()
+                        isSubmittingOrder = false
+                        if (res is OrderPlacementResult.Success) {
+                          onOrderSubmitted()
+                        }
+                      }
+                    }
+                  },
+                  enabled = !isSubmittingOrder,
+                  colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isTakeaway) HbCaramel else Color(0xFF15803D),
+                    contentColor = HbFrothWhite
+                  ),
+                  shape = RoundedCornerShape(24.dp),
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("send_order_to_kitchen_button")
+                ) {
+                  Text(
+                    text = if (isTakeaway) {
+                      if (totalPackagedCount > 0) "Out (+ፓኬጅ) ላክ" else "Out ትዕዛዝ ላክ"
+                    } else "In ትዕዛዝ ላክ",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                  )
+                }
               }
             }
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+private fun CartSharedDishSelector(
+  autoDishes: Int,
+  effectiveDishes: Int,
+  isCustomized: Boolean,
+  onDishesChange: (Int) -> Unit,
+  onResetAuto: () -> Unit
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(12.dp))
+      .background(Color.White.copy(alpha = 0.08f))
+      .border(1.dp, HbWarmCream.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+      .padding(horizontal = 10.dp, vertical = 6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween
+  ) {
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = "ሳህን (Dishes): $effectiveDishes",
+        color = HbFrothWhite,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Bold
+      )
+      Text(
+        text = when {
+          isCustomized -> "የተስተካከለ (ራስ-ሰር: $autoDishes)"
+          autoDishes > 1 -> "በ1 ወይም 2 ሳህን በጋራ ከሆነ ያስተካክሉ"
+          else -> "የሚወጣ ሳህን ብዛት"
+        },
+        color = HbWarmCream.copy(alpha = 0.8f),
+        fontSize = 10.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+      )
+    }
+
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+      if (autoDishes > 1) {
+        val showOneDishChip = effectiveDishes != 1
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (showOneDishChip) HbCaramel.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.16f))
+            .clickable {
+              if (showOneDishChip) onDishesChange(1) else onResetAuto()
+            }
+            .minimumInteractiveComponentSize()
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .testTag("cart_shared_one_dish_button"),
+          contentAlignment = Alignment.Center
+        ) {
+          Text(
+            text = if (showOneDishChip) "1 ሳህን" else "ራስ-ሰር ($autoDishes)",
+            color = HbFrothWhite,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold
+          )
+        }
+      }
+
+      IconButton(
+        onClick = { onDishesChange((effectiveDishes - 1).coerceAtLeast(0)) },
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .size(34.dp)
+          .clip(CircleShape)
+          .background(Color.White.copy(alpha = 0.14f))
+          .testTag("cart_dishes_minus_button")
+      ) {
+        Icon(
+          imageVector = Icons.Default.Remove,
+          contentDescription = "Decrease dishes",
+          tint = HbFrothWhite,
+          modifier = Modifier.size(16.dp)
+        )
+      }
+
+      Text(
+        text = "$effectiveDishes",
+        color = HbFrothWhite,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.ExtraBold,
+        modifier = Modifier.width(20.dp),
+        textAlign = TextAlign.Center
+      )
+
+      IconButton(
+        onClick = { onDishesChange(effectiveDishes + 1) },
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .size(34.dp)
+          .clip(CircleShape)
+          .background(HbCaramel)
+          .testTag("cart_dishes_plus_button")
+      ) {
+        Icon(
+          imageVector = Icons.Default.Add,
+          contentDescription = "Increase dishes",
+          tint = HbFrothWhite,
+          modifier = Modifier.size(16.dp)
+        )
       }
     }
   }
@@ -2473,6 +2674,7 @@ private fun doesOrderBelongToWaiter(order: CafeOrder, waiter: WaiterProfile): Bo
 @Composable
 private fun WaiterOrdersQueueView(
   orders: List<CafeOrder>,
+  servewareRecords: List<ServewareControlRecord> = emptyList(),
   currentWaiter: WaiterProfile,
   onProcessPayment: (CafeOrder) -> Unit,
   onMarkPaidAndClearTable: (CafeOrder) -> Unit,
@@ -2767,6 +2969,34 @@ private fun WaiterOrdersQueueView(
               )
             }
 
+            val orderServeware = servewareRecords.find { it.orderId == order.id }
+            if (orderServeware != null) {
+              Spacer(modifier = Modifier.height(6.dp))
+              val swBg = when (orderServeware.status) {
+                ServewareStatus.ISSUED -> GahwaAmberBg
+                ServewareStatus.WAITER_COLLECTED -> Color(0xFFE0F2FE)
+                ServewareStatus.CASHIER_VERIFIED -> if (orderServeware.hasDiscrepancy) GahwaRedBg else GahwaGreenBg
+              }
+              val swColor = when (orderServeware.status) {
+                ServewareStatus.ISSUED -> GahwaAmberText
+                ServewareStatus.WAITER_COLLECTED -> Color(0xFF0369A1)
+                ServewareStatus.CASHIER_VERIFIED -> if (orderServeware.hasDiscrepancy) GahwaRedText else GahwaGreenText
+              }
+              Box(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(swBg)
+                  .padding(horizontal = 8.dp, vertical = 4.dp)
+              ) {
+                Text(
+                  text = "🍽️ ዕቃዎች: ${orderServeware.expected.formatSummaryAm()} • ${orderServeware.status.labelAm}",
+                  color = swColor,
+                  fontSize = 10.5.sp,
+                  fontWeight = FontWeight.SemiBold
+                )
+              }
+            }
+
             Spacer(modifier = Modifier.height(8.dp))
 
             Row(
@@ -2927,12 +3157,14 @@ private fun ScaffoldWithWaiterNav(
   currentTab: WaiterNavTab,
   onTabSelected: (WaiterNavTab) -> Unit,
   selectedWaiter: WaiterProfile,
+  pendingServewareCount: Int = 0,
   onClockOut: () -> Unit,
   snackbarHostState: SnackbarHostState,
   content: @Composable () -> Unit
 ) {
   val isOrder = (currentTab == WaiterNavTab.ORDER || currentTab == WaiterNavTab.TABLES)
   val isQueue = (currentTab == WaiterNavTab.QUEUE)
+  val isServeware = (currentTab == WaiterNavTab.SERVEWARE)
   val isReconcile = (currentTab == WaiterNavTab.RECONCILIATION)
 
   AdaptiveContainer(
@@ -3036,6 +3268,57 @@ private fun ScaffoldWithWaiterNav(
               modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
+                .clickable { onTabSelected(WaiterNavTab.SERVEWARE) }
+                .padding(vertical = 8.dp)
+                .testTag("waiter_nav_serveware")
+            ) {
+              Box(contentAlignment = Alignment.TopEnd) {
+                Box(
+                  modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(if (isServeware) HbCaramel else Color.Transparent),
+                  contentAlignment = Alignment.Center
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.CleaningServices,
+                    contentDescription = "Serveware",
+                    tint = if (isServeware) HbFrothWhite else HbWarmCream,
+                    modifier = Modifier.size(22.dp)
+                  )
+                }
+                if (pendingServewareCount > 0) {
+                  Box(
+                    modifier = Modifier
+                      .clip(CircleShape)
+                      .background(Color(0xFFDC2626))
+                      .padding(horizontal = 5.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center
+                  ) {
+                    Text(
+                      text = "$pendingServewareCount",
+                      color = Color.White,
+                      fontSize = 9.sp,
+                      fontWeight = FontWeight.Bold
+                    )
+                  }
+                }
+              }
+              Text(
+                text = "ዕቃዎች",
+                color = if (isServeware) HbFrothWhite else HbWarmCream,
+                fontSize = 11.sp,
+                fontWeight = if (isServeware) FontWeight.Bold else FontWeight.Normal,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 4.dp)
+              )
+            }
+
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
                 .clickable { onTabSelected(WaiterNavTab.RECONCILIATION) }
                 .padding(vertical = 8.dp)
                 .testTag("waiter_nav_reconciliation")
@@ -3103,20 +3386,20 @@ private fun ScaffoldWithWaiterNav(
                 .clip(RoundedCornerShape(28.dp))
                 .background(HbDarkRoast)
                 .border(1.dp, Color(0xFFDEC3A6), RoundedCornerShape(28.dp))
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-              horizontalArrangement = Arrangement.SpaceAround,
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+              horizontalArrangement = Arrangement.SpaceEvenly,
               verticalAlignment = Alignment.CenterVertically
             ) {
               Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                   .clickable { onTabSelected(WaiterNavTab.ORDER) }
-                  .padding(vertical = 4.dp, horizontal = 12.dp)
+                  .padding(vertical = 4.dp, horizontal = 8.dp)
                   .testTag("waiter_nav_order")
               ) {
                 Box(
                   modifier = Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .background(if (isOrder) HbCaramel else Color.Transparent),
                   contentAlignment = Alignment.Center
@@ -3125,14 +3408,15 @@ private fun ScaffoldWithWaiterNav(
                     imageVector = Icons.Default.Restaurant,
                     contentDescription = "New Order",
                     tint = if (isOrder) HbFrothWhite else HbWarmCream,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                   )
                 }
                 Text(
                   text = "አዲስ ትዕዛዝ",
                   color = if (isOrder) HbFrothWhite else HbWarmCream,
-                  fontSize = 11.5.sp,
+                  fontSize = 10.5.sp,
                   fontWeight = if (isOrder) FontWeight.Bold else FontWeight.Normal,
+                  maxLines = 1,
                   modifier = Modifier.padding(top = 2.dp)
                 )
               }
@@ -3141,12 +3425,12 @@ private fun ScaffoldWithWaiterNav(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                   .clickable { onTabSelected(WaiterNavTab.QUEUE) }
-                  .padding(vertical = 4.dp, horizontal = 12.dp)
+                  .padding(vertical = 4.dp, horizontal = 8.dp)
                   .testTag("waiter_nav_queue")
               ) {
                 Box(
                   modifier = Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .background(if (isQueue) HbCaramel else Color.Transparent),
                   contentAlignment = Alignment.Center
@@ -3155,14 +3439,64 @@ private fun ScaffoldWithWaiterNav(
                     imageVector = Icons.Default.AccessTime,
                     contentDescription = "Queue",
                     tint = if (isQueue) HbFrothWhite else HbWarmCream,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                   )
                 }
                 Text(
                   text = "የትዕዛዝ ወረፋ",
                   color = if (isQueue) HbFrothWhite else HbWarmCream,
-                  fontSize = 11.5.sp,
+                  fontSize = 10.5.sp,
                   fontWeight = if (isQueue) FontWeight.Bold else FontWeight.Normal,
+                  maxLines = 1,
+                  modifier = Modifier.padding(top = 2.dp)
+                )
+              }
+
+              Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                  .clickable { onTabSelected(WaiterNavTab.SERVEWARE) }
+                  .padding(vertical = 4.dp, horizontal = 8.dp)
+                  .testTag("waiter_nav_serveware")
+              ) {
+                Box(contentAlignment = Alignment.TopEnd) {
+                  Box(
+                    modifier = Modifier
+                      .size(38.dp)
+                      .clip(CircleShape)
+                      .background(if (isServeware) HbCaramel else Color.Transparent),
+                    contentAlignment = Alignment.Center
+                  ) {
+                    Icon(
+                      imageVector = Icons.Default.CleaningServices,
+                      contentDescription = "Serveware",
+                      tint = if (isServeware) HbFrothWhite else HbWarmCream,
+                      modifier = Modifier.size(20.dp)
+                    )
+                  }
+                  if (pendingServewareCount > 0) {
+                    Box(
+                      modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color(0xFFDC2626))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                      contentAlignment = Alignment.Center
+                    ) {
+                      Text(
+                        text = "$pendingServewareCount",
+                        color = Color.White,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold
+                      )
+                    }
+                  }
+                }
+                Text(
+                  text = "ዕቃዎች",
+                  color = if (isServeware) HbFrothWhite else HbWarmCream,
+                  fontSize = 10.5.sp,
+                  fontWeight = if (isServeware) FontWeight.Bold else FontWeight.Normal,
+                  maxLines = 1,
                   modifier = Modifier.padding(top = 2.dp)
                 )
               }
@@ -3171,12 +3505,12 @@ private fun ScaffoldWithWaiterNav(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                   .clickable { onTabSelected(WaiterNavTab.RECONCILIATION) }
-                  .padding(vertical = 4.dp, horizontal = 12.dp)
+                  .padding(vertical = 4.dp, horizontal = 8.dp)
                   .testTag("waiter_nav_reconciliation")
               ) {
                 Box(
                   modifier = Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .background(if (isReconcile) HbCaramel else Color.Transparent),
                   contentAlignment = Alignment.Center
@@ -3185,14 +3519,15 @@ private fun ScaffoldWithWaiterNav(
                     imageVector = Icons.Default.AssignmentTurnedIn,
                     contentDescription = "Reconciliation",
                     tint = if (isReconcile) HbFrothWhite else HbWarmCream,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                   )
                 }
                 Text(
                   text = "የቀን ማጠቃለያ",
                   color = if (isReconcile) HbFrothWhite else HbWarmCream,
-                  fontSize = 11.5.sp,
+                  fontSize = 10.5.sp,
                   fontWeight = if (isReconcile) FontWeight.Bold else FontWeight.Normal,
+                  maxLines = 1,
                   modifier = Modifier.padding(top = 2.dp)
                 )
               }

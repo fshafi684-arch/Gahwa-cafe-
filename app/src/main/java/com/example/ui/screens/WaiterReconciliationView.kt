@@ -67,12 +67,21 @@ import androidx.compose.ui.unit.sp
 import com.example.model.CafeOrder
 import com.example.model.PaymentMethod
 import com.example.model.PaymentStatus
+import com.example.model.ServewareStatus
 import com.example.model.WaiterProfile
 import com.example.model.WaiterShiftReconciliation
 import com.example.ui.CafeViewModel
 import com.example.ui.theme.AdaptiveContainer
 import com.example.ui.theme.GahwaAmberBg
+import com.example.ui.theme.GahwaAmberBorder
 import com.example.ui.theme.GahwaAmberText
+import com.example.ui.theme.GahwaGreen
+import com.example.ui.theme.GahwaGreenBg
+import com.example.ui.theme.GahwaGreenText
+import com.example.ui.theme.GahwaRedBg
+import com.example.ui.theme.GahwaRedText
+import com.example.ui.theme.GahwaTextMuted
+import com.example.ui.theme.GahwaTextSecondary
 import com.example.ui.theme.GahwaGreen
 import com.example.ui.theme.GahwaGreenBg
 import com.example.ui.theme.GahwaGreenText
@@ -97,8 +106,13 @@ fun WaiterReconciliationView(
 ) {
   val orders by viewModel.orders.collectAsState()
   val reconciliations by viewModel.shiftReconciliations.collectAsState()
+  val allServeware by viewModel.servewareRecords.collectAsState()
   val coroutineScope = rememberCoroutineScope()
   val snackbarHostState = remember { SnackbarHostState() }
+
+  val waiterServeware = remember(allServeware, currentWaiter) {
+    allServeware.filter { doesServewareBelongToWaiter(it.waiterName, currentWaiter) }
+  }
 
   // Clean waiter name comparison
   val cleanName = currentWaiter.name.takeWhile { it != '(' }.trim()
@@ -313,6 +327,57 @@ fun WaiterReconciliationView(
                   }
                 }
               }
+            }
+          }
+        }
+      }
+
+      // --- SERVEWARE SUMMARY BANNER (If Any) ---
+      if (waiterServeware.isNotEmpty()) {
+        item {
+          val uncollected = waiterServeware.count { it.status == ServewareStatus.ISSUED }
+          val waitingCashier = waiterServeware.count { it.status == ServewareStatus.WAITER_COLLECTED }
+          val verifiedSw = waiterServeware.count { it.status == ServewareStatus.CASHIER_VERIFIED }
+          val missingSw = waiterServeware.sumOf { it.totalMissing }
+          val hasIssue = uncollected > 0 || missingSw > 0
+          Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(
+              containerColor = when {
+                missingSw > 0 -> GahwaRedBg
+                uncollected > 0 -> GahwaAmberBg
+                else -> GahwaGreenBg
+              }
+            ),
+            border = BorderStroke(
+              1.dp,
+              when {
+                missingSw > 0 -> Color(0xFFDC2626)
+                uncollected > 0 -> GahwaAmberBorder
+                else -> Color(0xFF16A34A)
+              }
+            ),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+              Text(
+                text = "🍽️ የዕለቱ ዕቃዎች ማጠቃለያ (Serveware Status Today)",
+                color = when {
+                  missingSw > 0 -> GahwaRedText
+                  hasIssue -> GahwaAmberText
+                  else -> GahwaGreenText
+                },
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold
+              )
+              Spacer(modifier = Modifier.height(4.dp))
+              Text(
+                text = "ያልተሰበሰበ: $uncollected • ለካሼር የቀረበ: $waitingCashier • በካሼር የተረጋገጠ: $verifiedSw" +
+                  if (missingSw > 0) " • ⚠️ $missingSw ጎድሏል" else "",
+                color = GahwaTextSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+              )
             }
           }
         }
@@ -700,12 +765,17 @@ fun WaiterReconciliationView(
               fontWeight = FontWeight.Bold
             )
           }
-        } else {
+        } else if (savedRecon?.cashierVerified == true) {
+          val cashierTime = savedRecon.cashierVerifiedAt?.let {
+            SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(it))
+          } ?: "ዛሬ"
           Card(
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = GahwaGreenBg),
             border = BorderStroke(1.dp, Color(0xFF16A34A)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("waiter_eod_cashier_verified_card")
           ) {
             Row(
               modifier = Modifier
@@ -715,22 +785,73 @@ fun WaiterReconciliationView(
             ) {
               Icon(
                 imageVector = Icons.Default.CheckCircle,
-                contentDescription = "Submitted",
+                contentDescription = "Cashier Verified",
                 tint = GahwaGreenText,
                 modifier = Modifier.size(28.dp)
               )
               Spacer(modifier = Modifier.width(12.dp))
               Column {
                 Text(
-                  text = "የፈረቃ ሂሳቡ ተዘግቶ ርክክብ ተጠናቋል",
+                  text = "✓ በካሼር ተረክቦ ተረጋግጧል (Collected & Verified by Cashier)",
                   color = GahwaGreenText,
-                  fontSize = 14.sp,
+                  fontSize = 13.5.sp,
                   fontWeight = FontWeight.Bold
                 )
                 Text(
-                  text = "የቀረበበት ሰዓት: ${savedRecon?.submittedTimestamp?.let { SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(it)) } ?: "ዛሬ"}",
+                  text = "ተረካቢ ካሼር: ${savedRecon.cashierVerifiedBy ?: "Cashier"} • $cashierTime",
                   color = Color(0xFF166534),
                   fontSize = 12.sp
+                )
+                Text(
+                  text = "የተሰበሰበ ካሽ: ${savedRecon.collectedCashByCashier.toInt()} ብር • ዲጂታል: ${savedRecon.verifiedDigitalAmount.toInt()} ብር" +
+                    if (savedRecon.cashierCashVariance != 0.0) " • ልዩነት: ${savedRecon.cashierCashVariance.toInt()} ብር" else "",
+                  color = Color(0xFF166534),
+                  fontSize = 11.5.sp,
+                  fontWeight = FontWeight.SemiBold
+                )
+                if (savedRecon.cashierNote.isNotBlank()) {
+                  Text(
+                    text = "የካሼር ማስታወሻ: ${savedRecon.cashierNote}",
+                    color = GahwaTextSecondary,
+                    fontSize = 11.sp
+                  )
+                }
+              }
+            }
+          }
+        } else {
+          Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = GahwaAmberBg),
+            border = BorderStroke(1.dp, GahwaAmberBorder),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("waiter_eod_pending_cashier_card")
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Icon(
+                imageVector = Icons.Default.Lock,
+                contentDescription = "Submitted",
+                tint = GahwaAmberText,
+                modifier = Modifier.size(26.dp)
+              )
+              Spacer(modifier = Modifier.width(12.dp))
+              Column {
+                Text(
+                  text = "⏳ ለካሼር ቀርቧል — የካሼር የቀን ሂሳብ ርክክብ ይጠበቃል",
+                  color = GahwaAmberText,
+                  fontSize = 13.5.sp,
+                  fontWeight = FontWeight.Bold
+                )
+                Text(
+                  text = "Submitted — Pending Cashier Collection • የቀረበበት ሰዓት: ${savedRecon?.submittedTimestamp?.let { SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(it)) } ?: "ዛሬ"}",
+                  color = Color(0xFF92400E),
+                  fontSize = 11.5.sp
                 )
               }
             }

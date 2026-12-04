@@ -71,8 +71,7 @@ fun GahwaCafeApp(
 ) {
   val context = LocalContext.current
   LaunchedEffect(Unit) {
-    viewModel.initDatabase(context)
-    viewModel.initFirebase(context)
+    viewModel.initializeAsync(context)
   }
 
   val currentPortal by viewModel.currentPortal.collectAsState()
@@ -82,7 +81,12 @@ fun GahwaCafeApp(
   val focusManager = LocalFocusManager.current
   val textToolbar = LocalTextToolbar.current
   val keyboardController = LocalSoftwareKeyboardController.current
+  var hasInitializedFocusReset by remember { mutableStateOf(false) }
   LaunchedEffect(currentPortal, licenseState.isLocked) {
+    if (!hasInitializedFocusReset) {
+      hasInitializedFocusReset = true
+      return@LaunchedEffect
+    }
     textToolbar.hide()
     focusManager.clearFocus(force = true)
     keyboardController?.hide()
@@ -150,18 +154,20 @@ fun GahwaCafeApp(
         )
       }
       Portal.HOME -> {
-        val user = viewModel.currentUser.value
-        if (!user.isLoggedIn) {
-          viewModel.navigateTo(Portal.ONBOARDING)
-        } else {
-          val role = user.role.lowercase()
-          when {
-            role.contains("manager") || role.contains("ስራ አስኪያጅ") -> viewModel.navigateTo(Portal.MANAGER)
-            role.contains("cashier") || role.contains("ካሼር") -> viewModel.navigateTo(Portal.CASHIER)
-            role.contains("chef") || role.contains("ሼፍ") || role.contains("kitchen") -> viewModel.navigateTo(Portal.CHEF)
-            else -> {
-              viewModel.autoClockInWaiterForUser(user)
-              viewModel.navigateTo(Portal.WAITER)
+        LaunchedEffect(portal) {
+          val user = viewModel.currentUser.value
+          if (!user.isLoggedIn) {
+            viewModel.navigateTo(Portal.ONBOARDING)
+          } else {
+            val role = user.role.lowercase()
+            when {
+              role.contains("manager") || role.contains("ስራ አስኪያጅ") -> viewModel.navigateTo(Portal.MANAGER)
+              role.contains("cashier") || role.contains("ካሼር") -> viewModel.navigateTo(Portal.CASHIER)
+              role.contains("chef") || role.contains("ሼፍ") || role.contains("kitchen") -> viewModel.navigateTo(Portal.CHEF)
+              else -> {
+                viewModel.autoClockInWaiterForUser(user)
+                viewModel.navigateTo(Portal.WAITER)
+              }
             }
           }
         }

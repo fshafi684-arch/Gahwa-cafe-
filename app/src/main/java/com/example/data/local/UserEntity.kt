@@ -19,5 +19,7 @@ data class UserEntity(
   val approvalStatus: String = "pending",
   val staffUid: String = "",
   val createdAt: Long = System.currentTimeMillis(),
-  val lastLoginAt: Long = System.currentTimeMillis()
+  val lastLoginAt: Long = System.currentTimeMillis(),
+  val cafeId: String = "",
+  val cafeName: String = ""
 )

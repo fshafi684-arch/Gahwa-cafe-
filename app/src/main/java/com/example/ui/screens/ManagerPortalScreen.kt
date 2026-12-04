@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DateRange
@@ -128,7 +130,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -194,6 +198,8 @@ fun ManagerPortalScreen(
   val syncStatus by viewModel.syncStatus.collectAsState()
   val syncMessage by viewModel.syncMessage.collectAsState()
   val connectedProjectId by viewModel.connectedProjectId.collectAsState()
+  val activeCafeId by viewModel.activeCafeId.collectAsState()
+  val activeCafeName by viewModel.activeCafeName.collectAsState()
   val isManagerAuthenticated by viewModel.isManagerAuthenticated.collectAsState()
 
   // Manager passcode requirement removed per user request - opens directly
@@ -319,21 +325,24 @@ fun ManagerPortalScreen(
               .padding(horizontal = 14.dp, vertical = 4.dp)
           ) {
             Text(
-              text = "የስራ አስኪያጅ ክፍል",
+              text = if (activeCafeId.isNotBlank()) "የስራ አስኪያጅ ክፍል • $activeCafeId" else "የስራ አስኪያጅ ክፍል",
               color = HbFrothWhite,
               fontSize = 11.sp,
               fontWeight = FontWeight.Bold,
-              letterSpacing = 0.5.sp
+              letterSpacing = 0.5.sp,
+              modifier = Modifier.testTag("manager_header_cafe_code")
             )
           }
 
           Spacer(modifier = Modifier.height(3.dp))
 
           Text(
-            text = "የጋህዋ ካፌ አስተዳደር",
+            text = activeCafeName.ifBlank { "የጋህዋ ካፌ አስተዳደር" },
             color = HbDarkRoast,
             fontSize = 20.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
           )
         }
 
@@ -569,7 +578,7 @@ fun ManagerPortalScreen(
                 onClick = { viewModel.setManagerTab(ManagerTab.MONTHLY_GRAPH) }
               )
               ManagerRailItem(
-                title = "Staff & Passwords",
+                title = "Staff & Access",
                 icon = Icons.Default.ManageAccounts,
                 isSelected = currentTab == ManagerTab.SECURITY,
                 onClick = { viewModel.setManagerTab(ManagerTab.SECURITY) }
@@ -627,7 +636,7 @@ fun ManagerPortalScreen(
             onClick = { viewModel.setManagerTab(ManagerTab.MONTHLY_GRAPH) }
           )
           ManagerTabItem(
-            title = "Staff & Passwords",
+            title = "Staff & Access",
             icon = Icons.Default.ManageAccounts,
             isSelected = currentTab == ManagerTab.SECURITY,
             onClick = { viewModel.setManagerTab(ManagerTab.SECURITY) }
@@ -4232,13 +4241,15 @@ private fun ManagerStaffManagementTabContent(
 ) {
   val registeredAccounts by viewModel.registeredAccounts.collectAsState()
   val hasRegisteredManager by viewModel.hasRegisteredManager.collectAsState()
-  val resetRequests by viewModel.passwordResetRequests.collectAsState()
+  val activeCafeId by viewModel.activeCafeId.collectAsState()
+  val activeCafeName by viewModel.activeCafeName.collectAsState()
+  val context = LocalContext.current
+  val clipboardManager = LocalClipboardManager.current
   val scope = rememberCoroutineScope()
 
   var searchQuery by remember { mutableStateOf("") }
   var selectedRoleFilter by remember { mutableStateOf("All") }
   var showAddStaffDialog by remember { mutableStateOf(false) }
-  var accountForPasswordReset by remember { mutableStateOf<RegisteredStaffAccount?>(null) }
   var accountForWorkEdit by remember { mutableStateOf<RegisteredStaffAccount?>(null) }
   var accountToDelete by remember { mutableStateOf<RegisteredStaffAccount?>(null) }
 
@@ -4263,7 +4274,6 @@ private fun ManagerStaffManagementTabContent(
       compareByDescending<RegisteredStaffAccount> {
         !it.isApproved && !(it.role.lowercase().contains("manager") || it.role.contains("ስራ አስኪያጅ"))
       }
-        .thenByDescending { it.id in resetRequests }
         .thenByDescending { it.role.lowercase().contains("manager") || it.role.contains("ስራ አስኪያጅ") }
         .thenBy { it.fullName }
     )
@@ -4322,7 +4332,7 @@ private fun ManagerStaffManagementTabContent(
                 fontWeight = FontWeight.Bold
               )
               Text(
-                text = "Control registered accounts, work roles & forgotten password resets",
+                text = "Control Google-linked staff accounts, approvals & work roles",
                 color = HbCaramel,
                 fontSize = 11.5.sp
               )
@@ -4393,23 +4403,119 @@ private fun ManagerStaffManagementTabContent(
               }
             }
           }
+        }
+      }
+    }
 
-          if (resetRequests.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
+    // 1b. Cafe Workspace & Team Join Code Card (2 Staff Onboarding Paths)
+    item {
+      Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
+        border = BorderStroke(1.dp, Color(0xFFDEC3A6)),
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("manager_cafe_code_card")
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "Cafe Join Code • የካፌ መለያ ኮድ",
+                color = HbCaramel,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold
+              )
+              Text(
+                text = activeCafeName.ifBlank { "Gahwa Cafe Workspace" },
+                color = HbDarkRoast,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+              )
+            }
             Box(
               modifier = Modifier
-                .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFFFFEDD5))
-                .border(1.dp, Color(0xFFFB923C), RoundedCornerShape(10.dp))
-                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .background(HbDarkRoast)
+                .padding(horizontal = 12.dp, vertical = 7.dp)
             ) {
               Text(
-                text = "⚠️ ${resetRequests.size} ሰራተኛ የይለፍ ቃል ዳግም ማስጀመር ጠይቋል (Password reset requested)",
-                color = Color(0xFF9A3412),
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold
+                text = activeCafeId.ifBlank { "PENDING SYNC" },
+                color = HbWarmCream,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 1.sp,
+                modifier = Modifier.testTag("manager_cafe_code_text")
               )
+            }
+          }
+
+          Text(
+            text = "1) Fast (No Wait): Tap '+ Add' below with your staff's Google email — they sign in directly.\n2) Self-Sign-Up: Share this Join Code with staff, then approve requests here.",
+            color = GahwaTextSecondary,
+            fontSize = 11.5.sp,
+            lineHeight = 16.sp
+          )
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            OutlinedButton(
+              onClick = {
+                if (activeCafeId.isNotBlank()) {
+                  clipboardManager.setText(AnnotatedString(activeCafeId))
+                  scope.launch {
+                    snackbarHostState.showSnackbar("Copied Cafe Join Code: $activeCafeId")
+                  }
+                }
+              },
+              enabled = activeCafeId.isNotBlank(),
+              border = BorderStroke(1.dp, HbCaramel),
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("copy_cafe_code_btn")
+            ) {
+              Icon(Icons.Default.ContentCopy, contentDescription = "Copy Cafe Join Code", tint = HbCaramel, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Copy Code", color = HbDarkRoast, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+            }
+
+            Button(
+              onClick = {
+                if (activeCafeId.isNotBlank()) {
+                  val cafeTitle = activeCafeName.ifBlank { "Gahwa Cafe" }
+                  val shareText = "Join $cafeTitle on Gahwa Cafe!\n\nCafe Join Code: $activeCafeId\n\nOpen the app -> Sign up -> select your role -> enter this code and tap Sign up with Google."
+                  val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "$cafeTitle Team Invite")
+                    putExtra(Intent.EXTRA_TEXT, shareText)
+                  }
+                  runCatching {
+                    context.startActivity(Intent.createChooser(intent, "Share Cafe Join Code"))
+                  }
+                }
+              },
+              enabled = activeCafeId.isNotBlank(),
+              colors = ButtonDefaults.buttonColors(containerColor = HbCaramel, contentColor = HbFrothWhite),
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("share_cafe_code_btn")
+            ) {
+              Icon(Icons.Default.Share, contentDescription = "Share Team Invite", modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Share Invite", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
             }
           }
         }
@@ -4535,13 +4641,11 @@ private fun ManagerStaffManagementTabContent(
       }
     } else {
       val renderStaffCard: @Composable (RegisteredStaffAccount, Modifier) -> Unit = { account, cardModifier ->
-        var showPassword by remember(account.id) { mutableStateOf(false) }
         val roleLower = account.role.lowercase()
         val isManager = roleLower.contains("manager") || roleLower.contains("ስራ አስኪያጅ")
         val isWaiter = roleLower.contains("wait") || roleLower.contains("አስተናጋጅ")
         val isCashier = roleLower.contains("cashier") || roleLower.contains("ገንዘብ") || roleLower.contains("ካሼር")
         val isChef = roleLower.contains("chef") || roleLower.contains("kitchen") || roleLower.contains("ማብሰያ") || roleLower.contains("ሼፍ")
-        val hasResetRequest = account.id in resetRequests
 
         val matchedWaiter = waiters.find { w ->
           w.name.equals(account.fullName, ignoreCase = true) ||
@@ -4583,32 +4687,12 @@ private fun ManagerStaffManagementTabContent(
         Card(
           shape = RoundedCornerShape(16.dp),
           colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
-          border = BorderStroke(
-            if (hasResetRequest) 1.5.dp else 1.dp,
-            if (hasResetRequest) Color(0xFFF97316) else Color(0xFFDEC3A6)
-          ),
+          border = BorderStroke(1.dp, Color(0xFFDEC3A6)),
           modifier = cardModifier
             .fillMaxWidth()
             .testTag("staff_account_card_${account.id}")
         ) {
           Column(modifier = Modifier.padding(14.dp)) {
-            if (hasResetRequest) {
-              Box(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(bottom = 8.dp)
-                  .clip(RoundedCornerShape(8.dp))
-                  .background(Color(0xFFFFEDD5))
-                  .padding(horizontal = 10.dp, vertical = 5.dp)
-              ) {
-                Text(
-                  text = "🔑 Forgot Password Requested • ይለፍ ቃል እንዲቀየርላቸው ጠይቀዋል",
-                  color = Color(0xFF9A3412),
-                  fontSize = 11.sp,
-                  fontWeight = FontWeight.Bold
-                )
-              }
-            }
 
             Row(
               modifier = Modifier.fillMaxWidth(),
@@ -4741,31 +4825,19 @@ private fun ManagerStaffManagementTabContent(
                 )
               }
 
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
+              Box(
                 modifier = Modifier
                   .clip(RoundedCornerShape(8.dp))
-                  .background(GahwaCardBg)
-                  .border(1.dp, Color(0xFFDEC3A6), RoundedCornerShape(8.dp))
-                  .padding(start = 8.dp, end = 2.dp)
+                  .background(Color(0xFFEFF6FF))
+                  .border(1.dp, Color(0xFFBFDBFE), RoundedCornerShape(8.dp))
+                  .padding(horizontal = 8.dp, vertical = 4.dp)
               ) {
                 Text(
-                  text = if (showPassword) account.pin else "••••",
-                  color = HbDarkRoast,
-                  fontSize = 12.5.sp,
+                  text = "Google",
+                  color = Color(0xFF1D4ED8),
+                  fontSize = 11.sp,
                   fontWeight = FontWeight.Bold
                 )
-                IconButton(
-                  onClick = { showPassword = !showPassword },
-                  modifier = Modifier.size(30.dp)
-                ) {
-                  Icon(
-                    imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                    contentDescription = "Toggle user password visibility",
-                    tint = HbCaramel,
-                    modifier = Modifier.size(16.dp)
-                  )
-                }
               }
             }
 
@@ -4839,42 +4911,28 @@ private fun ManagerStaffManagementTabContent(
 
             Row(
               modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp)
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically
             ) {
               OutlinedButton(
                 onClick = { accountForWorkEdit = account },
                 border = BorderStroke(1.dp, HbCaramel),
                 shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 modifier = Modifier
                   .weight(1f)
-                  .height(38.dp)
+                  .height(48.dp)
                   .testTag("edit_work_btn_${account.id}")
               ) {
-                Icon(Icons.Default.Work, contentDescription = null, tint = HbCaramel, modifier = Modifier.size(14.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Work / Role", color = HbDarkRoast, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-              }
-
-              Button(
-                onClick = { accountForPasswordReset = account },
-                colors = ButtonDefaults.buttonColors(containerColor = HbCaramel, contentColor = HbFrothWhite),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                modifier = Modifier
-                  .weight(1f)
-                  .height(38.dp)
-                  .testTag("reset_pw_btn_${account.id}")
-              ) {
-                Icon(Icons.Default.LockReset, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Reset Pass", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                Icon(Icons.Default.Work, contentDescription = null, tint = HbCaramel, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Work / Role", color = HbDarkRoast, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
               }
 
               IconButton(
                 onClick = { accountToDelete = account },
                 modifier = Modifier
-                  .size(38.dp)
+                  .size(48.dp)
                   .clip(RoundedCornerShape(10.dp))
                   .background(Color(0xFFFEE2E2))
                   .testTag("delete_user_btn_${account.id}")
@@ -4883,7 +4941,7 @@ private fun ManagerStaffManagementTabContent(
                   imageVector = Icons.Default.Delete,
                   contentDescription = "Remove user",
                   tint = Color(0xFFDC2626),
-                  modifier = Modifier.size(18.dp)
+                  modifier = Modifier.size(20.dp)
                 )
               }
             }
@@ -4922,128 +4980,7 @@ private fun ManagerStaffManagementTabContent(
   }
   }
 
-  // Dialog 1: Reset Forgotten Password for Registered User
-  accountForPasswordReset?.let { target ->
-    var newPassword by remember(target.id) { mutableStateOf("") }
-    var confirmPassword by remember(target.id) { mutableStateOf("") }
-    var pwVisible by remember(target.id) { mutableStateOf(false) }
-    var errMsg by remember(target.id) { mutableStateOf<String?>(null) }
-
-    AlertDialog(
-      onDismissRequest = { accountForPasswordReset = null },
-      containerColor = GahwaDialogBg,
-      shape = RoundedCornerShape(20.dp),
-      title = {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Box(
-            modifier = Modifier
-              .size(36.dp)
-              .clip(CircleShape)
-              .background(HbCaramel),
-            contentAlignment = Alignment.Center
-          ) {
-            Icon(Icons.Default.LockReset, contentDescription = null, tint = HbFrothWhite, modifier = Modifier.size(20.dp))
-          }
-          Spacer(modifier = Modifier.width(10.dp))
-          Column {
-            Text("Reset Password • የይለፍ ቃል ቀይር", fontWeight = FontWeight.Bold, fontSize = 15.5.sp, color = HbDarkRoast)
-            Text(target.fullName, fontSize = 12.sp, color = HbCaramel)
-          }
-        }
-      },
-      text = {
-        ProvideSafeTextToolbar {
-        Column(
-          verticalArrangement = Arrangement.spacedBy(10.dp),
-          modifier = Modifier.verticalScroll(rememberScrollState())
-        ) {
-          Text(
-            text = "ለ ${target.fullName} (${target.role}) አዲስ የይለፍ ቃል ወይም PIN ያዘጋጁ:",
-            fontSize = 12.5.sp,
-            color = HbDarkRoast
-          )
-          OutlinedTextField(
-            value = newPassword,
-            onValueChange = {
-              newPassword = it
-              errMsg = null
-            },
-            label = { Text("New Password / PIN (ቢያንስ 4)") },
-            visualTransformation = if (pwVisible) VisualTransformation.None else PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            trailingIcon = {
-              IconButton(onClick = { pwVisible = !pwVisible }) {
-                Icon(
-                  imageVector = if (pwVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                  contentDescription = "Toggle password visibility",
-                  tint = HbCaramel
-                )
-              }
-            },
-            singleLine = true,
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("dialog_reset_new_pw_input")
-          )
-          OutlinedTextField(
-            value = confirmPassword,
-            onValueChange = {
-              confirmPassword = it
-              errMsg = null
-            },
-            label = { Text("Confirm Password / PIN") },
-            visualTransformation = if (pwVisible) VisualTransformation.None else PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            singleLine = true,
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("dialog_reset_confirm_pw_input")
-          )
-          errMsg?.let {
-            Text(text = it, color = Color(0xFFDC2626), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-          }
-        }
-        }
-      },
-      confirmButton = {
-        Button(
-          onClick = {
-            if (newPassword.trim().length < 4) {
-              errMsg = "ቢያንስ 4 ቁምፊዎች ያስገቡ (Minimum 4 characters)"
-              return@Button
-            }
-            if (newPassword.trim() != confirmPassword.trim()) {
-              errMsg = "የተመዘገቡት የይለፍ ቃሎች አይመሳሰሉም (Passwords do not match)"
-              return@Button
-            }
-            viewModel.resetRegisteredUserPassword(
-              userId = target.id,
-              newPassword = newPassword.trim(),
-              onSuccess = {
-                val targetName = target.fullName
-                accountForPasswordReset = null
-                scope.launch {
-                  snackbarHostState.showSnackbar("የ $targetName የይለፍ ቃል በተሳካ ሁኔታ ተቀይሯል!")
-                }
-              },
-              onError = { errMsg = it }
-            )
-          },
-          colors = ButtonDefaults.buttonColors(containerColor = HbCaramel, contentColor = HbFrothWhite),
-          modifier = Modifier.testTag("dialog_confirm_reset_pw_btn")
-        ) {
-          Text("Save Password")
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = { accountForPasswordReset = null }) {
-          Text("Cancel", color = HbDarkRoast)
-        }
-      }
-    )
-  }
-
-  // Dialog 2: Edit Registered User's Work / Role & Section
+  // Dialog 1: Edit Registered User's Work / Role & Section
   accountForWorkEdit?.let { target ->
     val availableRoles = listOf(
       "Waitstaff / አስተናጋጅ",
@@ -5212,7 +5149,6 @@ private fun ManagerStaffManagementTabContent(
     var newName by remember { mutableStateOf("") }
     var newContact by remember { mutableStateOf("") }
     var newPhone by remember { mutableStateOf("") }
-    var newPassword by remember { mutableStateOf("") }
     var newRole by remember { mutableStateOf("Waitstaff / አስተናጋጅ") }
     var newSection by remember { mutableStateOf("ውስጥ") }
     var errMsg by remember { mutableStateOf<String?>(null) }
@@ -5241,6 +5177,22 @@ private fun ManagerStaffManagementTabContent(
           verticalArrangement = Arrangement.spacedBy(8.dp),
           modifier = Modifier.verticalScroll(rememberScrollState())
         ) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(10.dp))
+              .background(Color(0xFFF0FDF4))
+              .border(1.dp, Color(0xFF86EFAC), RoundedCornerShape(10.dp))
+              .padding(10.dp)
+          ) {
+            Text(
+              text = "Pre-Approved Instant Access: Staff added here are approved automatically — they just tap Sign in with Google without waiting or needing a Cafe Code.",
+              color = Color(0xFF15803D),
+              fontSize = 11.5.sp,
+              lineHeight = 16.sp,
+              fontWeight = FontWeight.Medium
+            )
+          }
           OutlinedTextField(
             value = newName,
             onValueChange = { newName = it; errMsg = null },
@@ -5260,19 +5212,11 @@ private fun ManagerStaffManagementTabContent(
           OutlinedTextField(
             value = newContact,
             onValueChange = { newContact = it; errMsg = null },
-            label = { Text("Email Address • ኢሜይል") },
-            placeholder = { Text("staff@cafe.com") },
+            label = { Text("Google Email Address • የጉግል ኢሜይል") },
+            placeholder = { Text("staff@gmail.com") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("manager_add_staff_contact")
-          )
-          OutlinedTextField(
-            value = newPassword,
-            onValueChange = { newPassword = it; errMsg = null },
-            label = { Text("Password / PIN (Min 4)") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("manager_add_staff_password")
           )
           Text("Work Position (የስራ ዘርፍ):", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = HbDarkRoast)
           Row(
@@ -5322,16 +5266,13 @@ private fun ManagerStaffManagementTabContent(
       confirmButton = {
         Button(
           onClick = {
-            if (newPassword.trim().length < 4) {
-              errMsg = "Password / PIN must be at least 4 characters"
-              return@Button
-            }
+            val autoGoogleLinkPin = "G${(100000..999999).random()}"
             viewModel.registerStaffByManager(
               fullName = newName,
-              email = newContact,
+              email = newContact.trim().lowercase(),
               phone = newPhone,
               role = newRole,
-              pin = newPassword,
+              pin = autoGoogleLinkPin,
               waiterSection = newSection,
               onSuccess = { profile ->
                 showAddStaffDialog = false

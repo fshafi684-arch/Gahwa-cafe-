@@ -30,6 +30,8 @@ import com.example.model.Portal
 import com.example.model.ProfitSummary
 import com.example.model.RecipeItem
 import com.example.model.RegisteredStaffAccount
+import com.example.model.ServewareBundle
+import com.example.model.ServewareControlRecord
 import com.example.model.TableCleanliness
 import com.example.model.UserProfile
 import com.example.model.WaiterProfile
@@ -57,6 +59,7 @@ enum class WaiterNavTab {
   TABLES,
   ORDER,
   QUEUE,
+  SERVEWARE,
   RECONCILIATION
 }
 
@@ -93,6 +96,7 @@ class CafeViewModel(
   val waiters: StateFlow<List<WaiterProfile>> = repository.waiters
   val tables: StateFlow<List<CafeTable>> = repository.tables
   val shiftReconciliations: StateFlow<Map<String, WaiterShiftReconciliation>> = repository.shiftReconciliations
+  val servewareRecords: StateFlow<List<ServewareControlRecord>> = repository.servewareRecords
 
   // Inventory, Recipes & Real-Time Alerts
   val inventory: StateFlow<List<InventoryItem>> = repository.inventory
@@ -137,6 +141,17 @@ class CafeViewModel(
 
   fun syncAllToCloud() {
     repository.syncAllToCloud()
+  }
+
+  private val appInitStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+  fun initializeAsync(context: Context) {
+    if (!appInitStarted.compareAndSet(false, true)) return
+    val appCtx = context.applicationContext
+    viewModelScope.launch(Dispatchers.IO) {
+      initDatabase(appCtx)
+      initFirebase(appCtx)
+    }
   }
 
   fun initFirebase(context: Context) {
@@ -221,6 +236,9 @@ class CafeViewModel(
     phone: String,
     role: String,
     pin: String,
+    waiterSection: String = "ውስጥ",
+    cafeName: String = "",
+    cafeCode: String = "",
     onSuccess: () -> Unit,
     onPendingApproval: (String) -> Unit = {},
     onError: (String) -> Unit
@@ -230,11 +248,20 @@ class CafeViewModel(
       phone = phone,
       role = role,
       pin = pin,
+      waiterSection = waiterSection,
+      cafeName = cafeName,
+      cafeCode = cafeCode,
       onSuccess = { profile ->
         if (!profile.approvalStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
           logoutUser(context)
-          _authError.value = MSG_WAITING_FOR_ADMIN_APPROVAL
-          onPendingApproval(MSG_WAITING_FOR_ADMIN_APPROVAL)
+          val cafeLabel = profile.cafeName.ifBlank { cafeCode.trim() }
+          val pendingMsg = if (cafeLabel.isNotBlank()) {
+            "$MSG_WAITING_FOR_ADMIN_APPROVAL ($cafeLabel)"
+          } else {
+            MSG_WAITING_FOR_ADMIN_APPROVAL
+          }
+          _authError.value = pendingMsg
+          onPendingApproval(pendingMsg)
         } else {
           _currentUser.value = profile
           _authError.value = null
@@ -310,6 +337,14 @@ class CafeViewModel(
 
   private val _cart = MutableStateFlow<Map<String, Int>>(emptyMap())
   val cart: StateFlow<Map<String, Int>> = _cart.asStateFlow()
+
+  // Optional waiter-specified dish count when multiple ordered foods are served together on 1, 2, ... shared dishes
+  private val _customCartDishes = MutableStateFlow<Int?>(null)
+  val customCartDishes: StateFlow<Int?> = _customCartDishes.asStateFlow()
+
+  fun setCustomCartDishes(dishes: Int?) {
+    _customCartDishes.value = dishes?.coerceAtLeast(0)
+  }
 
   private val _orderErrorMessage = MutableStateFlow<String?>(null)
   val orderErrorMessage: StateFlow<String?> = _orderErrorMessage.asStateFlow()
@@ -400,9 +435,11 @@ class CafeViewModel(
 
     licenseObserverJob?.cancel()
     licenseObserverJob = viewModelScope.launch {
-      val currentCafeName = repository.registeredAccounts.value
-        .firstOrNull { repository.isManagerRole(it.role) }
-        ?.fullName ?: ""
+      val currentCafeName = repository.activeCafeName.value.ifBlank {
+        repository.registeredAccounts.value
+          .firstOrNull { repository.isManagerRole(it.role) }
+          ?.let { mgr -> mgr.cafeName.ifBlank { mgr.fullName } } ?: ""
+      }
 
       repo.syncCustomerTrialStatus(
         deviceId = state.deviceId,
@@ -499,6 +536,8 @@ class CafeViewModel(
   val registeredStaffUsers: StateFlow<List<UserProfile>> = repository.users
   val registeredAccounts: StateFlow<List<RegisteredStaffAccount>> = repository.registeredAccounts
   val hasRegisteredManager: StateFlow<Boolean> = repository.hasRegisteredManager
+  val activeCafeId: StateFlow<String> = repository.activeCafeId
+  val activeCafeName: StateFlow<String> = repository.activeCafeName
   val passwordResetRequests: StateFlow<Set<String>> = repository.passwordResetRequests
 
   fun clearAuthError() {
@@ -643,13 +682,18 @@ class CafeViewModel(
     onError: (String) -> Unit = {}
   ) {
     viewModelScope.launch {
+      val targetCafeId = repository.activeCafeId.value.ifBlank { _currentUser.value.cafeId }
+      val targetCafeName = repository.activeCafeName.value.ifBlank { _currentUser.value.cafeName }
       val result = repository.registerUser(
         fullName = fullName,
         email = email,
         role = role,
         pin = pin,
         phone = phone,
-        waiterSection = waiterSection
+        waiterSection = waiterSection,
+        cafeId = targetCafeId,
+        cafeName = targetCafeName,
+        defaultApprovalStatus = APPROVAL_STATUS_APPROVED
       )
       result.onSuccess { profile ->
         onSuccess(profile)
@@ -749,8 +793,10 @@ class CafeViewModel(
 
   fun logoutUser(context: Context? = null) {
     _currentUser.value = _currentUser.value.copy(isLoggedIn = false)
-    if (context != null) {
-      repository.clearUserSession(context)
+    val targetContext = context ?: appContextRef
+    if (targetContext != null) {
+      repository.clearUserSession(targetContext)
+      repository.signOutGoogle(targetContext, onComplete = {}, coroutineScope = viewModelScope)
     }
     _isManagerAuthenticated.value = false
     _isCashierAuthenticated.value = false
@@ -1059,6 +1105,77 @@ class CafeViewModel(
     repository.submitShiftReconciliation(reconciliation)
   }
 
+  fun verifyWaiterShiftByCashier(
+    waiterName: String,
+    cashierName: String,
+    collectedCash: Double,
+    verifiedDigitalAmount: Double,
+    note: String = ""
+  ) {
+    repository.verifyWaiterShiftByCashier(
+      waiterName = waiterName,
+      cashierName = cashierName,
+      collectedCash = collectedCash,
+      verifiedDigitalAmount = verifiedDigitalAmount,
+      note = note
+    )
+  }
+
+  fun getAllWaitersShiftReconciliations(): List<WaiterShiftReconciliation> {
+    return repository.getAllWaitersShiftReconciliations()
+  }
+
+  fun updateExpectedServeware(
+    recordId: String,
+    updatedExpected: ServewareBundle,
+    note: String = ""
+  ): ServewareControlRecord? {
+    return repository.updateExpectedServeware(recordId, updatedExpected, note)
+  }
+
+  fun collectServewareByWaiter(
+    recordId: String,
+    collected: ServewareBundle,
+    note: String = "",
+    expectedOverride: ServewareBundle? = null
+  ) {
+    repository.collectServewareByWaiter(recordId, collected, note, expectedOverride)
+  }
+
+  fun verifyServewareByCashier(
+    recordId: String,
+    cashierName: String,
+    verifiedCounts: ServewareBundle,
+    note: String = "",
+    expectedOverride: ServewareBundle? = null
+  ) {
+    repository.verifyServewareByCashier(recordId, cashierName, verifiedCounts, note, expectedOverride)
+  }
+
+  fun addAdditionalServewareToRecord(
+    recordId: String,
+    additional: ServewareBundle,
+    note: String = ""
+  ): ServewareControlRecord? {
+    return repository.addAdditionalServewareToRecord(recordId, additional, note)
+  }
+
+  fun issueExtraServeware(
+    tableNumber: Int,
+    tableLocation: String,
+    waiterName: String,
+    extra: ServewareBundle,
+    reason: String = ""
+  ): ServewareControlRecord? {
+    return repository.issueExtraServeware(
+      tableNumber = tableNumber,
+      tableLocation = tableLocation,
+      waiterName = waiterName,
+      extra = extra,
+      reason = reason
+    )
+  }
+
   fun addItemToCart(menuItemId: String, withPackaging: Boolean = false) {
     val targetItem = menuItems.value.find { it.id == menuItemId }
     _cart.update { current ->
@@ -1101,11 +1218,17 @@ class CafeViewModel(
         current + (menuItemId to newCount)
       }
     }
+    if (_cart.value.isEmpty()) {
+      _customCartDishes.value = null
+    }
   }
 
   fun deleteItemCompletelyFromCart(menuItemId: String) {
     _cart.update { current -> current - menuItemId }
     _itemPackaging.update { current -> current - menuItemId }
+    if (_cart.value.isEmpty()) {
+      _customCartDishes.value = null
+    }
   }
 
   fun setTakeaway(isTakeaway: Boolean) {
@@ -1113,6 +1236,8 @@ class CafeViewModel(
     if (!isTakeaway) {
       _needsPackaging.value = false
       _itemPackaging.value = emptyMap()
+    } else {
+      _customCartDishes.value = null
     }
   }
 
@@ -1122,6 +1247,8 @@ class CafeViewModel(
     if (!next) {
       _needsPackaging.value = false
       _itemPackaging.value = emptyMap()
+    } else {
+      _customCartDishes.value = null
     }
   }
 
@@ -1156,6 +1283,7 @@ class CafeViewModel(
     _isTakeaway.value = false
     _needsPackaging.value = false
     _itemPackaging.value = emptyMap()
+    _customCartDishes.value = null
   }
 
   suspend fun submitCurrentOrderWithResult(): OrderPlacementResult {
@@ -1192,6 +1320,12 @@ class CafeViewModel(
     } else {
       0.0
     }
+    val expectedOverride = if (!takeaway && _customCartDishes.value != null) {
+      val autoExpected = com.example.model.calculateExpectedServeware(orderItems, menuItems.value, false)
+      autoExpected.copy(dishes = _customCartDishes.value!!.coerceAtLeast(0))
+    } else {
+      null
+    }
 
     val totalPackagedCount = orderItems.sumOf { it.packagedQuantity }
     val result = repository.createOrderWithInventoryTransaction(
@@ -1202,7 +1336,8 @@ class CafeViewModel(
       waiterName = waiterName,
       items = orderItems,
       isTakeaway = takeaway,
-      takeawayFee = calculatedTakeawayFee
+      takeawayFee = calculatedTakeawayFee,
+      expectedServewareOverride = expectedOverride
     )
 
     when (result) {

@@ -10,6 +10,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidCafeId(id) {
+      return id is string && id.size() >= 4 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isValidDeviceId(id) {
       return id is string && id.size() >= 5 && id.size() <= 32 && id.matches('^DEV-[A-Z0-9\\-]+$');
     }
@@ -26,6 +30,13 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function hasVerifiedMatchingEmail(docEmail) {
+      return request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        docEmail is string &&
+        docEmail.lower() == request.auth.token.email.lower();
+    }
+
     function isValidAppDevice(data) {
       return data.deviceId is string && data.deviceId.size() >= 5 && data.deviceId.size() <= 32 &&
              data.userId is string && data.userId.size() <= 128 &&
@@ -40,28 +51,193 @@ service cloud.firestore {
              (!('activatedAt' in data) || (data.activatedAt is timestamp && data.activatedAt <= request.time));
     }
 
+    function isValidCafeWorkspace(data) {
+      return isValidCafeId(data.cafeId) &&
+             data.cafeName is string && data.cafeName.size() >= 1 && data.cafeName.size() <= 100 &&
+             data.managerUid is string && data.managerUid.size() >= 1 && data.managerUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidCafeOrder(data) {
       return data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+             isValidCafeId(data.cafeId) &&
              data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.status is string && data.status in ['PREPARING', 'READY', 'SERVED'] &&
              data.totalAmount is number && data.totalAmount >= 0 &&
+             (!('totalSalePrice' in data) || (data.totalSalePrice is number && data.totalSalePrice >= 0)) &&
+             (!('orderNumber' in data) || (data.orderNumber is int && data.orderNumber >= 0)) &&
+             (!('tableNumber' in data) || (data.tableNumber is int && data.tableNumber >= 0)) &&
              (!('waiterName' in data) || (data.waiterName is string && data.waiterName.size() <= 100)) &&
-             (!('tableLocation' in data) || (data.tableLocation is string && data.tableLocation.size() <= 100));
+             (!('tableLocation' in data) || (data.tableLocation is string && data.tableLocation.size() <= 100)) &&
+             (!('isTakeaway' in data) || data.isTakeaway is bool) &&
+             (!('takeawayFee' in data) || (data.takeawayFee is number && data.takeawayFee >= 0)) &&
+             (!('cogs' in data) || (data.cogs is number && data.cogs >= 0)) &&
+             (!('netProfit' in data) || data.netProfit is number) &&
+             (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus in ['PENDING', 'PAID'])) &&
+             (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod in ['CASH', 'TELEBIRR', 'CBE_BIRR'])) &&
+             (!('amountTendered' in data) || (data.amountTendered is number && data.amountTendered >= 0)) &&
+             (!('changeGiven' in data) || (data.changeGiven is number && data.changeGiven >= 0)) &&
+             (!('transactionRef' in data) || (data.transactionRef is string && data.transactionRef.size() <= 120)) &&
+             (!('bankTransferRef' in data) || (data.bankTransferRef is string && data.bankTransferRef.size() <= 120)) &&
+             (!('paidAt' in data) || (data.paidAt is int && data.paidAt >= 0)) &&
+             (!('cashierVerified' in data) || data.cashierVerified is bool) &&
+             (!('cashierVerifiedBy' in data) || (data.cashierVerifiedBy is string && data.cashierVerifiedBy.size() <= 100)) &&
+             (!('cashierVerifiedAt' in data) || (data.cashierVerifiedAt is int && data.cashierVerifiedAt >= 0)) &&
+             (!('cashierVerificationMethod' in data) || (data.cashierVerificationMethod is string && data.cashierVerificationMethod in ['CASH', 'TELEBIRR', 'CBE_BIRR'])) &&
+             (!('cashierNote' in data) || (data.cashierNote is string && data.cashierNote.size() <= 300)) &&
+             (!('timestamp' in data) || (data.timestamp is int && data.timestamp >= 0)) &&
+             (!('items' in data) || (data.items is list && data.items.size() <= 200)) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
 
-    function isApprovedManager() {
-      return isSignedIn() &&
+    function isValidBankDeposit(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+             isValidCafeId(data.cafeId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.timestamp is int && data.timestamp >= 0 &&
+             data.amount is number && data.amount >= 0 &&
+             data.bankName is string && data.bankName.size() >= 1 && data.bankName.size() <= 120 &&
+             data.accountNumber is string && data.accountNumber.size() <= 80 &&
+             data.referenceNumber is string && data.referenceNumber.size() <= 120 &&
+             data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 100 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isSameCafe(targetCafeId) {
+      return isValidCafeId(targetCafeId) &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isManager == true &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approvalStatus == 'approved';
+        userDoc().cafeId == targetCafeId;
+    }
+
+    function isApprovedManagerForCafe(targetCafeId) {
+      return isSameCafe(targetCafeId) &&
+        userDoc().isManager == true &&
+        userDoc().approvalStatus == 'approved';
+    }
+
+    function isApprovedCashierForCafe(targetCafeId) {
+      return isSameCafe(targetCafeId) &&
+        userDoc().approvalStatus == 'approved' &&
+        userDoc().role is string &&
+        userDoc().role.matches('.*(Cashier|cashier|ካሼር|ገንዘብ ያዥ).*');
+    }
+
+    function isApprovedCashierOrManagerForCafe(targetCafeId) {
+      return isSameCafe(targetCafeId) &&
+        userDoc().approvalStatus == 'approved' && (
+          userDoc().isManager == true ||
+          (userDoc().role is string && userDoc().role.matches('.*(Cashier|cashier|ካሼር|ገንዘብ ያዥ).*'))
+        );
+    }
+
+    function isApprovedOrderTeamForCafe(targetCafeId) {
+      return isSameCafe(targetCafeId) &&
+        userDoc().approvalStatus == 'approved' && (
+          userDoc().isManager == true ||
+          (userDoc().role is string && userDoc().role.matches('.*(Cashier|cashier|ካሼር|ገንዘብ ያዥ|Chef|chef|Kitchen|kitchen|Barista|barista|ሼፍ|ማብሰያ).*'))
+        );
+    }
+
+    function ownsCafeWorkspace(cafeId) {
+      return isSignedIn() && isValidCafeId(cafeId) && (
+        (exists(/databases/$(database)/documents/cafes/$(cafeId)) &&
+         get(/databases/$(database)/documents/cafes/$(cafeId)).data.managerUid == request.auth.uid) ||
+        (!exists(/databases/$(database)/documents/cafes/$(cafeId)) &&
+         existsAfter(/databases/$(database)/documents/cafes/$(cafeId)) &&
+         getAfter(/databases/$(database)/documents/cafes/$(cafeId)).data.managerUid == request.auth.uid)
+      );
+    }
+
+    function cafeExists(cafeId) {
+      return isValidCafeId(cafeId) && (
+        exists(/databases/$(database)/documents/cafes/$(cafeId)) ||
+        existsAfter(/databases/$(database)/documents/cafes/$(cafeId))
+      );
+    }
+
+    function isValidServewareRecord(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+             isValidCafeId(data.cafeId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128 &&
+             data.orderNumber is int && data.orderNumber >= 0 &&
+             data.tableNumber is int && data.tableNumber >= 0 &&
+             data.tableLocation is string && data.tableLocation.size() <= 100 &&
+             data.waiterName is string && data.waiterName.size() <= 100 &&
+             data.foodSummary is string && data.foodSummary.size() <= 500 &&
+             data.expectedDishes is int && data.expectedDishes >= 0 &&
+             data.expectedCups is int && data.expectedCups >= 0 &&
+             data.expectedForks is int && data.expectedForks >= 0 &&
+             data.expectedSpoons is int && data.expectedSpoons >= 0 &&
+             data.expectedJuiceGlasses is int && data.expectedJuiceGlasses >= 0 &&
+             data.waiterDishes is int && data.waiterDishes >= 0 &&
+             data.waiterCups is int && data.waiterCups >= 0 &&
+             data.waiterForks is int && data.waiterForks >= 0 &&
+             data.waiterSpoons is int && data.waiterSpoons >= 0 &&
+             data.waiterJuiceGlasses is int && data.waiterJuiceGlasses >= 0 &&
+             data.cashierDishes is int && data.cashierDishes >= 0 &&
+             data.cashierCups is int && data.cashierCups >= 0 &&
+             data.cashierForks is int && data.cashierForks >= 0 &&
+             data.cashierSpoons is int && data.cashierSpoons >= 0 &&
+             data.cashierJuiceGlasses is int && data.cashierJuiceGlasses >= 0 &&
+             data.status is string && data.status in ['ISSUED', 'WAITER_COLLECTED', 'CASHIER_VERIFIED'] &&
+             data.createdAt is int && data.createdAt >= 0 &&
+             (!('collectedByWaiterAt' in data) || (data.collectedByWaiterAt is int && data.collectedByWaiterAt >= 0)) &&
+             data.waiterNote is string && data.waiterNote.size() <= 300 &&
+             (!('verifiedByCashierName' in data) || (data.verifiedByCashierName is string && data.verifiedByCashierName.size() <= 100)) &&
+             (!('verifiedAt' in data) || (data.verifiedAt is int && data.verifiedAt >= 0)) &&
+             data.cashierNote is string && data.cashierNote.size() <= 300 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidShiftReconciliation(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+             isValidCafeId(data.cafeId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.waiterId is string && data.waiterId.size() >= 1 && data.waiterId.size() <= 128 &&
+             data.waiterName is string && data.waiterName.size() >= 1 && data.waiterName.size() <= 100 &&
+             data.dateLabel is string && data.dateLabel.size() >= 1 && data.dateLabel.size() <= 40 &&
+             data.totalOrders is int && data.totalOrders >= 0 &&
+             data.totalRevenue is number && data.totalRevenue >= 0 &&
+             data.cashOrdersCount is int && data.cashOrdersCount >= 0 &&
+             data.cashRevenue is number && data.cashRevenue >= 0 &&
+             data.telebirrOrdersCount is int && data.telebirrOrdersCount >= 0 &&
+             data.telebirrRevenue is number && data.telebirrRevenue >= 0 &&
+             data.cbeOrdersCount is int && data.cbeOrdersCount >= 0 &&
+             data.cbeRevenue is number && data.cbeRevenue >= 0 &&
+             data.takeawayFees is number && data.takeawayFees >= 0 &&
+             data.unpaidOrdersCount is int && data.unpaidOrdersCount >= 0 &&
+             data.unpaidRevenue is number && data.unpaidRevenue >= 0 &&
+             data.countedCash is number && data.countedCash >= 0 &&
+             data.discrepancy is number &&
+             data.isSubmitted is bool &&
+             (!('submittedTimestamp' in data) || (data.submittedTimestamp is int && data.submittedTimestamp >= 0)) &&
+             data.note is string && data.note.size() <= 300 &&
+             data.cashierVerified is bool &&
+             (!('cashierVerifiedBy' in data) || (data.cashierVerifiedBy is string && data.cashierVerifiedBy.size() <= 100)) &&
+             (!('cashierVerifiedAt' in data) || (data.cashierVerifiedAt is int && data.cashierVerifiedAt >= 0)) &&
+             data.collectedCashByCashier is number && data.collectedCashByCashier >= 0 &&
+             data.verifiedDigitalAmount is number && data.verifiedDigitalAmount >= 0 &&
+             data.cashierNote is string && data.cashierNote.size() <= 300 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidUserProfile(data) {
-      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+      return isValidCafeId(data.cafeId) &&
+             (!('cafeName' in data) || (data.cafeName is string && data.cafeName.size() <= 100)) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
              data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
              data.phone is string && data.phone.size() <= 40 &&
              (!('role' in data) || (data.role is string && data.role.size() <= 80)) &&
+             (!('staffAccountId' in data) || (data.staffAccountId is string && isValidId(data.staffAccountId))) &&
              data.isManager is bool &&
              data.approvalStatus in ['pending', 'approved'] &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -70,6 +246,8 @@ service cloud.firestore {
 
     function isValidStaffAccount(data) {
       return data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+             isValidCafeId(data.cafeId) &&
+             (!('cafeName' in data) || (data.cafeName is string && data.cafeName.size() <= 100)) &&
              data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
              (!('staffUid' in data) || (data.staffUid is string && data.staffUid.size() <= 128)) &&
              data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
@@ -131,30 +309,74 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /cafes/{cafeId} {
+      // Any authenticated user can look up a single cafe workspace by exact join code (e.g. GHW-7K2M9)
+      // Listing all cafes is denied to prevent enumeration across tenants.
+      allow get: if isSignedIn() && isValidCafeId(cafeId);
+      allow list: if false;
+      allow create: if isSignedIn() && isValidCafeId(cafeId) &&
+        !exists(/databases/$(database)/documents/cafes/$(cafeId)) &&
+        isValidCafeWorkspace(incoming()) &&
+        incoming().cafeId == cafeId &&
+        incoming().managerUid == request.auth.uid &&
+        incoming().keys().hasAll(['cafeId', 'cafeName', 'managerUid', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['cafeId', 'cafeName', 'managerUid', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidCafeId(cafeId) &&
+        existing().managerUid == request.auth.uid &&
+        isValidCafeWorkspace(incoming()) &&
+        incoming().cafeId == existing().cafeId &&
+        incoming().managerUid == existing().managerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().keys().hasOnly(['cafeId', 'cafeName', 'managerUid', 'createdAt', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidCafeId(cafeId) && existing().managerUid == request.auth.uid;
+    }
+
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (
         resource == null ||
         request.auth.uid == userId ||
-        isApprovedManager()
+        isApprovedManagerForCafe(resource.data.cafeId)
       );
       allow list: if isSignedIn() && (
-        isApprovedManager() ||
+        isApprovedManagerForCafe(resource.data.cafeId) ||
         resource.data.userId == request.auth.uid
       );
       allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
         isValidUserProfile(incoming()) &&
         incoming().userId == request.auth.uid &&
-        (incoming().approvalStatus == 'pending' || (incoming().isManager == true && incoming().approvalStatus == 'approved')) &&
-        incoming().keys().hasOnly(['userId', 'fullName', 'email', 'phone', 'role', 'isManager', 'approvalStatus', 'createdAt', 'updatedAt']);
+        cafeExists(incoming().cafeId) && (
+          (!('staffAccountId' in incoming()) && (
+            (incoming().isManager == false && incoming().approvalStatus == 'pending') ||
+            (incoming().isManager == true && incoming().approvalStatus == 'approved' && ownsCafeWorkspace(incoming().cafeId))
+          )) ||
+          (
+            'staffAccountId' in incoming() &&
+            incoming().staffAccountId is string &&
+            isValidId(incoming().staffAccountId) &&
+            exists(/databases/$(database)/documents/staff_accounts/$(incoming().staffAccountId)) &&
+            get(/databases/$(database)/documents/staff_accounts/$(incoming().staffAccountId)).data.staffUid == request.auth.uid &&
+            hasVerifiedMatchingEmail(get(/databases/$(database)/documents/staff_accounts/$(incoming().staffAccountId)).data.email) &&
+            get(/databases/$(database)/documents/staff_accounts/$(incoming().staffAccountId)).data.cafeId == incoming().cafeId &&
+            get(/databases/$(database)/documents/staff_accounts/$(incoming().staffAccountId)).data.approvalStatus == incoming().approvalStatus &&
+            get(/databases/$(database)/documents/staff_accounts/$(incoming().staffAccountId)).data.isManager == incoming().isManager &&
+            get(/databases/$(database)/documents/staff_accounts/$(incoming().staffAccountId)).data.role == incoming().role
+          )
+        ) &&
+        incoming().keys().hasOnly(['userId', 'cafeId', 'cafeName', 'fullName', 'email', 'phone', 'role', 'isManager', 'approvalStatus', 'staffAccountId', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() && isValidId(userId) &&
         isValidUserProfile(incoming()) &&
         incoming().userId == existing().userId &&
+        incoming().cafeId == existing().cafeId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().keys().hasOnly(['userId', 'fullName', 'email', 'phone', 'role', 'isManager', 'approvalStatus', 'createdAt', 'updatedAt']) && (
+        (!('staffAccountId' in existing()) || incoming().staffAccountId == existing().staffAccountId) &&
+        incoming().keys().hasOnly(['userId', 'cafeId', 'cafeName', 'fullName', 'email', 'phone', 'role', 'isManager', 'approvalStatus', 'staffAccountId', 'createdAt', 'updatedAt']) && (
           (request.auth.uid == userId && incoming().approvalStatus == existing().approvalStatus && incoming().isManager == existing().isManager) ||
-          isApprovedManager()
+          (isApprovedManagerForCafe(existing().cafeId) && (incoming().isManager == existing().isManager || incoming().isManager == false))
         );
-      allow delete: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isApprovedManager());
+      allow delete: if isSignedIn() && isValidId(userId) && (
+        request.auth.uid == userId ||
+        isApprovedManagerForCafe(existing().cafeId)
+      );
     }
 
     match /staff_accounts/{accountId} {
@@ -162,45 +384,242 @@ service cloud.firestore {
         resource == null ||
         resource.data.ownerUid == request.auth.uid ||
         resource.data.staffUid == request.auth.uid ||
-        isApprovedManager()
+        hasVerifiedMatchingEmail(resource.data.email) ||
+        isApprovedManagerForCafe(resource.data.cafeId)
       );
       allow list: if isSignedIn() && (
-        isApprovedManager() ||
+        isApprovedManagerForCafe(resource.data.cafeId) ||
         resource.data.ownerUid == request.auth.uid ||
-        resource.data.staffUid == request.auth.uid
+        resource.data.staffUid == request.auth.uid ||
+        hasVerifiedMatchingEmail(resource.data.email)
       );
       allow create: if isSignedIn() && isValidId(accountId) &&
         isValidStaffAccount(incoming()) &&
         incoming().id == accountId &&
-        incoming().keys().hasOnly(['id', 'ownerUid', 'staffUid', 'fullName', 'email', 'phone', 'role', 'isManager', 'approvalStatus', 'createdAt', 'updatedAt']) && (
-          (isApprovedManager() && incoming().ownerUid == request.auth.uid) ||
+        cafeExists(incoming().cafeId) &&
+        incoming().keys().hasOnly(['id', 'cafeId', 'cafeName', 'ownerUid', 'staffUid', 'fullName', 'email', 'phone', 'role', 'isManager', 'approvalStatus', 'createdAt', 'updatedAt']) && (
+          (isApprovedManagerForCafe(incoming().cafeId) && incoming().ownerUid == request.auth.uid && incoming().isManager == false) ||
           (incoming().ownerUid == request.auth.uid &&
            (!('staffUid' in incoming()) || incoming().staffUid == '' || incoming().staffUid == request.auth.uid) &&
-           (incoming().approvalStatus == 'pending' || (incoming().isManager == true && incoming().approvalStatus == 'approved')))
+           ((incoming().isManager == false && incoming().approvalStatus == 'pending') ||
+            (incoming().isManager == true && incoming().approvalStatus == 'approved' && ownsCafeWorkspace(incoming().cafeId))))
         );
       allow update: if isSignedIn() && isValidId(accountId) &&
         isValidStaffAccount(incoming()) &&
         incoming().id == existing().id &&
+        incoming().cafeId == existing().cafeId &&
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
-        incoming().keys().hasOnly(['id', 'ownerUid', 'staffUid', 'fullName', 'email', 'phone', 'role', 'isManager', 'approvalStatus', 'createdAt', 'updatedAt']) && (
-          isApprovedManager() ||
-          (existing().ownerUid == request.auth.uid && incoming().approvalStatus == existing().approvalStatus && incoming().isManager == existing().isManager)
+        incoming().keys().hasOnly(['id', 'cafeId', 'cafeName', 'ownerUid', 'staffUid', 'fullName', 'email', 'phone', 'role', 'isManager', 'approvalStatus', 'createdAt', 'updatedAt']) && (
+          (isApprovedManagerForCafe(existing().cafeId) && incoming().isManager == existing().isManager) ||
+          (existing().ownerUid == request.auth.uid && incoming().approvalStatus == existing().approvalStatus && incoming().isManager == existing().isManager) ||
+          (
+            (!('staffUid' in existing()) || existing().staffUid == '') &&
+            hasVerifiedMatchingEmail(existing().email) &&
+            incoming().staffUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['staffUid', 'updatedAt']) &&
+            incoming().approvalStatus == existing().approvalStatus &&
+            incoming().isManager == existing().isManager &&
+            incoming().email == existing().email &&
+            incoming().role == existing().role
+          )
         );
       allow delete: if isSignedIn() && isValidId(accountId) && (
-        isApprovedManager() ||
+        isApprovedManagerForCafe(existing().cafeId) ||
         existing().ownerUid == request.auth.uid
       );
     }
 
     match /orders/{orderId} {
-      allow get: if isSignedIn() && isValidId(orderId) && (resource == null || resource.data.userId == request.auth.uid);
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
-      allow create: if isSignedIn() && isValidId(orderId) && isValidCafeOrder(incoming()) &&
-        incoming().userId == request.auth.uid;
-      allow update: if isSignedIn() && isValidId(orderId) && isValidCafeOrder(incoming()) &&
-        existing().userId == request.auth.uid && incoming().userId == existing().userId;
-      allow delete: if isSignedIn() && isValidId(orderId) && existing().userId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(orderId) && (
+        resource == null ||
+        (resource.data.userId == request.auth.uid && isSameCafe(resource.data.cafeId)) ||
+        isApprovedOrderTeamForCafe(resource.data.cafeId)
+      );
+      allow list: if isSignedIn() && (
+        isApprovedOrderTeamForCafe(resource.data.cafeId) ||
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(orderId) &&
+        isValidCafeOrder(incoming()) &&
+        incoming().id == orderId &&
+        incoming().userId == request.auth.uid &&
+        isSameCafe(incoming().cafeId) &&
+        incoming().keys().hasAll(['id', 'cafeId', 'userId', 'status', 'totalAmount']) &&
+        incoming().keys().hasOnly([
+          'id', 'cafeId', 'orderNumber', 'tableNumber', 'tableLocation', 'waiterName',
+          'status', 'totalAmount', 'totalSalePrice', 'cogs', 'netProfit',
+          'isTakeaway', 'takeawayFee', 'paymentStatus', 'paymentMethod',
+          'amountTendered', 'changeGiven', 'transactionRef', 'bankTransferRef',
+          'paidAt', 'cashierVerified', 'cashierVerifiedBy', 'cashierVerifiedAt',
+          'cashierVerificationMethod', 'cashierNote', 'timestamp', 'userId',
+          'items', 'updatedAt'
+        ]);
+      allow update: if isSignedIn() && isValidId(orderId) &&
+        isValidCafeOrder(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().cafeId == existing().cafeId &&
+        incoming().userId == existing().userId &&
+        incoming().keys().hasOnly([
+          'id', 'cafeId', 'orderNumber', 'tableNumber', 'tableLocation', 'waiterName',
+          'status', 'totalAmount', 'totalSalePrice', 'cogs', 'netProfit',
+          'isTakeaway', 'takeawayFee', 'paymentStatus', 'paymentMethod',
+          'amountTendered', 'changeGiven', 'transactionRef', 'bankTransferRef',
+          'paidAt', 'cashierVerified', 'cashierVerifiedBy', 'cashierVerifiedAt',
+          'cashierVerificationMethod', 'cashierNote', 'timestamp', 'userId',
+          'items', 'updatedAt'
+        ]) && (
+          (existing().userId == request.auth.uid && isSameCafe(existing().cafeId)) ||
+          isApprovedOrderTeamForCafe(existing().cafeId)
+        );
+      allow delete: if isSignedIn() && isValidId(orderId) && (
+        (existing().userId == request.auth.uid && isSameCafe(existing().cafeId)) ||
+        isApprovedManagerForCafe(existing().cafeId)
+      );
+    }
+
+    match /bank_deposits/{depositId} {
+      allow get: if isSignedIn() && isValidId(depositId) && (
+        resource == null ||
+        (resource.data.userId == request.auth.uid && isSameCafe(resource.data.cafeId)) ||
+        isApprovedManagerForCafe(resource.data.cafeId)
+      );
+      allow list: if isSignedIn() && (
+        isApprovedManagerForCafe(resource.data.cafeId) ||
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(depositId) &&
+        isValidBankDeposit(incoming()) &&
+        incoming().id == depositId &&
+        incoming().userId == request.auth.uid &&
+        isSameCafe(incoming().cafeId) &&
+        incoming().keys().hasAll(['id', 'cafeId', 'userId', 'timestamp', 'amount', 'bankName', 'accountNumber', 'referenceNumber', 'cashierName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['id', 'cafeId', 'userId', 'timestamp', 'amount', 'bankName', 'accountNumber', 'referenceNumber', 'cashierName', 'note', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(depositId) &&
+        isValidBankDeposit(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().cafeId == existing().cafeId &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().keys().hasOnly(['id', 'cafeId', 'userId', 'timestamp', 'amount', 'bankName', 'accountNumber', 'referenceNumber', 'cashierName', 'note', 'createdAt', 'updatedAt']) && (
+          (existing().userId == request.auth.uid && isSameCafe(existing().cafeId)) ||
+          isApprovedManagerForCafe(existing().cafeId)
+        );
+      allow delete: if isSignedIn() && isValidId(depositId) && (
+        (existing().userId == request.auth.uid && isSameCafe(existing().cafeId)) ||
+        isApprovedManagerForCafe(existing().cafeId)
+      );
+    }
+
+    match /serveware_records/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && (
+        resource == null ||
+        (resource.data.userId == request.auth.uid && isSameCafe(resource.data.cafeId)) ||
+        isApprovedCashierOrManagerForCafe(resource.data.cafeId)
+      );
+      allow list: if isSignedIn() && (
+        isApprovedCashierOrManagerForCafe(resource.data.cafeId) ||
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(recordId) &&
+        isValidServewareRecord(incoming()) &&
+        incoming().id == recordId &&
+        incoming().userId == request.auth.uid &&
+        isSameCafe(incoming().cafeId) &&
+        incoming().keys().hasAll([
+          'id', 'cafeId', 'userId', 'orderId', 'orderNumber', 'tableNumber', 'tableLocation', 'waiterName',
+          'foodSummary', 'expectedDishes', 'expectedCups', 'expectedForks', 'expectedSpoons', 'expectedJuiceGlasses',
+          'waiterDishes', 'waiterCups', 'waiterForks', 'waiterSpoons', 'waiterJuiceGlasses',
+          'cashierDishes', 'cashierCups', 'cashierForks', 'cashierSpoons', 'cashierJuiceGlasses',
+          'status', 'createdAt', 'waiterNote', 'cashierNote', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'id', 'cafeId', 'userId', 'orderId', 'orderNumber', 'tableNumber', 'tableLocation', 'waiterName',
+          'foodSummary', 'expectedDishes', 'expectedCups', 'expectedForks', 'expectedSpoons', 'expectedJuiceGlasses',
+          'waiterDishes', 'waiterCups', 'waiterForks', 'waiterSpoons', 'waiterJuiceGlasses',
+          'cashierDishes', 'cashierCups', 'cashierForks', 'cashierSpoons', 'cashierJuiceGlasses',
+          'status', 'createdAt', 'collectedByWaiterAt', 'waiterNote',
+          'verifiedByCashierName', 'verifiedAt', 'cashierNote', 'updatedAt'
+        ]) && (
+          incoming().status in ['ISSUED', 'WAITER_COLLECTED'] ||
+          isApprovedCashierOrManagerForCafe(incoming().cafeId)
+        );
+      allow update: if isSignedIn() && isValidId(recordId) &&
+        isValidServewareRecord(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().cafeId == existing().cafeId &&
+        incoming().userId == existing().userId &&
+        incoming().orderId == existing().orderId &&
+        incoming().keys().hasOnly([
+          'id', 'cafeId', 'userId', 'orderId', 'orderNumber', 'tableNumber', 'tableLocation', 'waiterName',
+          'foodSummary', 'expectedDishes', 'expectedCups', 'expectedForks', 'expectedSpoons', 'expectedJuiceGlasses',
+          'waiterDishes', 'waiterCups', 'waiterForks', 'waiterSpoons', 'waiterJuiceGlasses',
+          'cashierDishes', 'cashierCups', 'cashierForks', 'cashierSpoons', 'cashierJuiceGlasses',
+          'status', 'createdAt', 'collectedByWaiterAt', 'waiterNote',
+          'verifiedByCashierName', 'verifiedAt', 'cashierNote', 'updatedAt'
+        ]) && (
+          (existing().userId == request.auth.uid && isSameCafe(existing().cafeId) && incoming().status in ['ISSUED', 'WAITER_COLLECTED']) ||
+          isApprovedCashierOrManagerForCafe(existing().cafeId)
+        );
+      allow delete: if isSignedIn() && isValidId(recordId) && (
+        (existing().userId == request.auth.uid && isSameCafe(existing().cafeId)) ||
+        isApprovedManagerForCafe(existing().cafeId)
+      );
+    }
+
+    match /shift_reconciliations/{reconId} {
+      allow get: if isSignedIn() && isValidId(reconId) && (
+        resource == null ||
+        (resource.data.userId == request.auth.uid && isSameCafe(resource.data.cafeId)) ||
+        isApprovedCashierOrManagerForCafe(resource.data.cafeId)
+      );
+      allow list: if isSignedIn() && (
+        isApprovedCashierOrManagerForCafe(resource.data.cafeId) ||
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(reconId) &&
+        isValidShiftReconciliation(incoming()) &&
+        incoming().id == reconId &&
+        incoming().userId == request.auth.uid &&
+        isSameCafe(incoming().cafeId) &&
+        incoming().keys().hasAll([
+          'id', 'cafeId', 'userId', 'waiterId', 'waiterName', 'dateLabel', 'totalOrders', 'totalRevenue',
+          'cashOrdersCount', 'cashRevenue', 'telebirrOrdersCount', 'telebirrRevenue',
+          'cbeOrdersCount', 'cbeRevenue', 'takeawayFees', 'unpaidOrdersCount', 'unpaidRevenue',
+          'countedCash', 'discrepancy', 'isSubmitted', 'note', 'cashierVerified',
+          'collectedCashByCashier', 'verifiedDigitalAmount', 'cashierNote', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'id', 'cafeId', 'userId', 'waiterId', 'waiterName', 'dateLabel', 'totalOrders', 'totalRevenue',
+          'cashOrdersCount', 'cashRevenue', 'telebirrOrdersCount', 'telebirrRevenue',
+          'cbeOrdersCount', 'cbeRevenue', 'takeawayFees', 'unpaidOrdersCount', 'unpaidRevenue',
+          'countedCash', 'discrepancy', 'isSubmitted', 'submittedTimestamp', 'note',
+          'cashierVerified', 'cashierVerifiedBy', 'cashierVerifiedAt',
+          'collectedCashByCashier', 'verifiedDigitalAmount', 'cashierNote', 'updatedAt'
+        ]) && (
+          incoming().cashierVerified == false ||
+          isApprovedCashierOrManagerForCafe(incoming().cafeId)
+        );
+      allow update: if isSignedIn() && isValidId(reconId) &&
+        isValidShiftReconciliation(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().cafeId == existing().cafeId &&
+        incoming().userId == existing().userId &&
+        incoming().keys().hasOnly([
+          'id', 'cafeId', 'userId', 'waiterId', 'waiterName', 'dateLabel', 'totalOrders', 'totalRevenue',
+          'cashOrdersCount', 'cashRevenue', 'telebirrOrdersCount', 'telebirrRevenue',
+          'cbeOrdersCount', 'cbeRevenue', 'takeawayFees', 'unpaidOrdersCount', 'unpaidRevenue',
+          'countedCash', 'discrepancy', 'isSubmitted', 'submittedTimestamp', 'note',
+          'cashierVerified', 'cashierVerifiedBy', 'cashierVerifiedAt',
+          'collectedCashByCashier', 'verifiedDigitalAmount', 'cashierNote', 'updatedAt'
+        ]) && (
+          (existing().userId == request.auth.uid && isSameCafe(existing().cafeId) && incoming().cashierVerified == existing().cashierVerified) ||
+          isApprovedCashierOrManagerForCafe(existing().cafeId)
+        );
+      allow delete: if isSignedIn() && isValidId(reconId) && (
+        (existing().userId == request.auth.uid && isSameCafe(existing().cafeId)) ||
+        isApprovedManagerForCafe(existing().cafeId)
+      );
     }
   }
 }

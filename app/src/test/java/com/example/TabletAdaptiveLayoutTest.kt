@@ -115,9 +115,9 @@ class TabletLandscapeAdaptiveLayoutTest {
     composeTestRule.onNodeWithTag("onboarding_landing_signup_btn").performClick()
     composeTestRule.waitForIdle()
 
-    composeTestRule.onNodeWithTag("register_name_input").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("register_email_input").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("register_submit_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("register_phone_input").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("register_terms_checkbox").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("google_sign_up_button").assertIsDisplayed()
   }
 
   @Test
@@ -161,7 +161,7 @@ class TabletLandscapeAdaptiveLayoutTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("timeframe_daily").assertIsDisplayed()
 
-    composeTestRule.onNodeWithText("Staff & Passwords").performClick()
+    composeTestRule.onNodeWithText("Staff & Access").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("staff_search_input").assertIsDisplayed()
     composeTestRule.onNodeWithTag("add_registered_staff_btn").assertIsDisplayed()

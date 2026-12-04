@@ -34,32 +34,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -85,6 +74,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.isValidCafeCode
+import com.example.model.normalizeCafeCode
 import com.example.ui.CafeViewModel
 import com.example.ui.theme.AdaptiveContainer
 import com.example.ui.theme.GahwaCanvasBg
@@ -138,7 +129,12 @@ fun OnboardingScreen(
   val textToolbar = LocalTextToolbar.current
   val keyboardController = LocalSoftwareKeyboardController.current
 
+  var hasInitializedSubPage by remember { mutableStateOf(false) }
   LaunchedEffect(subPage) {
+    if (!hasInitializedSubPage) {
+      hasInitializedSubPage = true
+      return@LaunchedEffect
+    }
     textToolbar.hide()
     focusManager.clearFocus(force = true)
     keyboardController?.hide()
@@ -307,7 +303,7 @@ private fun OnboardingWelcomeView(
                 textAlign = TextAlign.Center
               )
               Text(
-                text = "Sign in to your cafe portal or pre-register your staff account.",
+                text = "Sign in with Google to open your portal, or register your phone & role.",
                 color = GahwaWarmMuted,
                 fontSize = 13.5.sp,
                 textAlign = TextAlign.Center
@@ -523,27 +519,20 @@ private fun OnboardingRegisterView(
   onComplete: () -> Unit
 ) {
   val context = LocalContext.current
-  var fullName by remember { mutableStateOf("") }
   var phone by remember { mutableStateOf("") }
-  var email by remember { mutableStateOf("") }
   var selectedRole by remember { mutableStateOf("Waiter (አስተናጋጅ)") }
-  var password by remember { mutableStateOf("") }
-  var passwordVisible by remember { mutableStateOf(false) }
+  var selectedWaiterSection by remember { mutableStateOf("ውስጥ") }
+  var cafeNameInput by remember { mutableStateOf("") }
+  var cafeCodeInput by remember { mutableStateOf("") }
   var agreeTerms by remember { mutableStateOf(true) }
   var showError by remember { mutableStateOf(false) }
   var errorMessage by remember { mutableStateOf("") }
   var pendingApprovalMessage by remember { mutableStateOf<String?>(null) }
   var isRegistering by remember { mutableStateOf(false) }
 
-  val hasRegisteredManager by viewModel.hasRegisteredManager.collectAsState()
+  val isManagerSelected = selectedRole.contains("Manager", ignoreCase = true)
   val roles = listOf("Waiter (አስተናጋጅ)", "Cashier (ካሼር)", "Chef (ሼፍ)", "Manager (ስራ አስኪያጅ)")
   val scrollState = rememberScrollState()
-
-  LaunchedEffect(hasRegisteredManager) {
-    if (hasRegisteredManager && selectedRole.contains("Manager", ignoreCase = true)) {
-      selectedRole = "Waiter (አስተናጋጅ)"
-    }
-  }
 
   AdaptiveContainer(modifier = Modifier.fillMaxSize()) { spec ->
     val formContent: @Composable () -> Unit = {
@@ -558,7 +547,6 @@ private fun OnboardingRegisterView(
             .verticalScroll(scrollState)
             .padding(horizontal = 24.dp, vertical = 22.dp)
         ) {
-          // Title matching screenshot
           Text(
             text = "Get Started",
             color = ObNavyHeader,
@@ -570,47 +558,33 @@ private fun OnboardingRegisterView(
           Spacer(modifier = Modifier.height(4.dp))
 
           Text(
-            text = "Pre-Register Your Profile • መገለጫዎን ይመዝግቡ",
+            text = "Register with Google • በጉግል ይመዝገቡ",
             color = ObTextMuted,
             fontSize = 12.5.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.align(Alignment.CenterHorizontally)
           )
 
-          Spacer(modifier = Modifier.height(18.dp))
+          Spacer(modifier = Modifier.height(16.dp))
 
-          // 1. Full Name Input
-          Text(
-            text = "Full Name",
-            color = ObTextMuted,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold
-          )
-          Spacer(modifier = Modifier.height(4.dp))
-          OutlinedTextField(
-            value = fullName,
-            onValueChange = {
-              fullName = it
-              showError = false
-              pendingApprovalMessage = null
-            },
-            placeholder = { Text("Enter Full Name", color = GahwaPlaceholder, fontSize = 13.5.sp) },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-              focusedContainerColor = ObInputBg,
-              unfocusedContainerColor = ObInputBg,
-              focusedBorderColor = ObRoyalBlue,
-              unfocusedBorderColor = ObInputBorder
-            ),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("register_name_input")
-          )
+          Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = ObInputBg,
+            border = BorderStroke(1.dp, ObInputBorder),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Text(
+              text = "Managers create a private cafe workspace & Join Code. Staff join using their Manager's Cafe Code — or if your Manager already added your Google email, tap 'Sign in' below for instant access.",
+              color = GahwaWarmMuted,
+              fontSize = 12.sp,
+              lineHeight = 17.sp,
+              modifier = Modifier.padding(12.dp)
+            )
+          }
 
-          Spacer(modifier = Modifier.height(12.dp))
+          Spacer(modifier = Modifier.height(16.dp))
 
-          // 2. Phone Number Input (Required)
+          // 1. Phone Number Input (Required)
           Text(
             text = "Phone Number • ስልክ ቁጥር",
             color = ObTextMuted,
@@ -640,41 +614,9 @@ private fun OnboardingRegisterView(
               .testTag("register_phone_input")
           )
 
-          Spacer(modifier = Modifier.height(12.dp))
+          Spacer(modifier = Modifier.height(14.dp))
 
-          // 3. Email Address Input (Required)
-          Text(
-            text = "Email Address • ኢሜይል",
-            color = ObTextMuted,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold
-          )
-          Spacer(modifier = Modifier.height(4.dp))
-          OutlinedTextField(
-            value = email,
-            onValueChange = {
-              email = it
-              showError = false
-              pendingApprovalMessage = null
-            },
-            placeholder = { Text("staff@example.com", color = GahwaPlaceholder, fontSize = 13.5.sp) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-              focusedContainerColor = ObInputBg,
-              unfocusedContainerColor = ObInputBg,
-              focusedBorderColor = ObRoyalBlue,
-              unfocusedBorderColor = ObInputBorder
-            ),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("register_email_input")
-          )
-
-          Spacer(modifier = Modifier.height(12.dp))
-
-          // 3. Staff Role Selection Chips
+          // 2. Staff Role Selection Chips (all 4 roles available so each independent cafe can onboard)
           Text(
             text = "Staff Position (የስራ ዘርፍ)",
             color = ObTextMuted,
@@ -682,11 +624,7 @@ private fun OnboardingRegisterView(
             fontWeight = FontWeight.SemiBold
           )
           Spacer(modifier = Modifier.height(6.dp))
-          val visibleRoles = if (hasRegisteredManager) {
-            roles.filterNot { it.contains("Manager", ignoreCase = true) }
-          } else {
-            roles
-          }
+          val visibleRoles = roles
           Row(
             modifier = Modifier
               .fillMaxWidth()
@@ -720,56 +658,127 @@ private fun OnboardingRegisterView(
                   if (isSelected) ObRoyalBlue else ObInputBorder
                 ),
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.testTag(if (isManagerOption) "register_role_manager_chip" else "register_role_chip_${role.substringBefore(" ").lowercase()}")
+                modifier = Modifier.testTag(
+                  if (isManagerOption) "register_role_manager_chip"
+                  else "register_role_chip_${role.substringBefore(" ").lowercase()}"
+                )
               )
             }
           }
 
-          Spacer(modifier = Modifier.height(12.dp))
-
-          // 4. Password Input
-          Text(
-            text = "Password / PIN • የይለፍ ቃል / ፒን",
-            color = ObTextMuted,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold
-          )
-          Spacer(modifier = Modifier.height(4.dp))
-          OutlinedTextField(
-            value = password,
-            onValueChange = {
-              password = it
-              showError = false
-            },
-            placeholder = { Text("Enter Password / PIN", color = GahwaPlaceholder, fontSize = 13.5.sp) },
-            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            trailingIcon = {
-              IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                Icon(
-                  imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                  contentDescription = "Toggle password visibility",
-                  tint = ObTextMuted,
-                  modifier = Modifier.size(20.dp)
+          if (selectedRole.contains("Waiter", ignoreCase = true)) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+              text = "Service Area (የሚያገለግሉበት ክፍል)",
+              color = ObTextMuted,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              listOf("ውስጥ" to "ውስጥ (Main Room)", "ውጪ" to "ውጪ (Open Space)").forEach { (secValue, secLabel) ->
+                val isSelected = selectedWaiterSection == secValue
+                FilterChip(
+                  selected = isSelected,
+                  onClick = { selectedWaiterSection = secValue },
+                  label = {
+                    Text(
+                      text = secLabel,
+                      fontSize = 11.5.sp,
+                      fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                    )
+                  },
+                  colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = ObRoyalBlue,
+                    selectedLabelColor = GahwaFrothWhite,
+                    containerColor = ObInputBg,
+                    labelColor = ObNavyHeader
+                  ),
+                  border = BorderStroke(1.dp, if (isSelected) ObRoyalBlue else ObInputBorder),
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier.testTag("register_waiter_section_$secValue")
                 )
               }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-              focusedContainerColor = ObInputBg,
-              unfocusedContainerColor = ObInputBg,
-              focusedBorderColor = ObRoyalBlue,
-              unfocusedBorderColor = ObInputBorder
-            ),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("register_password_input")
-          )
+            }
+          }
 
-          Spacer(modifier = Modifier.height(10.dp))
+          Spacer(modifier = Modifier.height(14.dp))
 
-          // Checkbox matching screenshot: "I agree to the processing of Personal data"
+          if (isManagerSelected) {
+            Text(
+              text = "Cafe / Business Name • የካፌዎ ስም",
+              color = ObTextMuted,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            OutlinedTextField(
+              value = cafeNameInput,
+              onValueChange = {
+                cafeNameInput = it
+                showError = false
+                pendingApprovalMessage = null
+              },
+              placeholder = { Text("e.g. Gahwa Bole Cafe", color = GahwaPlaceholder, fontSize = 13.5.sp) },
+              singleLine = true,
+              shape = RoundedCornerShape(12.dp),
+              colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = ObInputBg,
+                unfocusedContainerColor = ObInputBg,
+                focusedBorderColor = ObRoyalBlue,
+                unfocusedBorderColor = ObInputBorder
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("register_cafe_name_input")
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+              text = "Creates an isolated cloud workspace & unique Join Code (GHW-XXXXX) for your cafe team.",
+              color = GahwaWarmMuted,
+              fontSize = 11.5.sp,
+              lineHeight = 16.sp
+            )
+          } else {
+            Text(
+              text = "Cafe Join Code • የካፌ መለያ ኮድ",
+              color = ObTextMuted,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            OutlinedTextField(
+              value = cafeCodeInput,
+              onValueChange = {
+                cafeCodeInput = it.uppercase()
+                showError = false
+                pendingApprovalMessage = null
+              },
+              placeholder = { Text("e.g. GHW-7K2M9", color = GahwaPlaceholder, fontSize = 13.5.sp) },
+              keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+              singleLine = true,
+              shape = RoundedCornerShape(12.dp),
+              colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = ObInputBg,
+                unfocusedContainerColor = ObInputBg,
+                focusedBorderColor = ObRoyalBlue,
+                unfocusedBorderColor = ObInputBorder
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("register_cafe_code_input")
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+              text = "Get this code from your Manager (or if your Manager already added your Google email, tap Sign in directly).",
+              color = GahwaWarmMuted,
+              fontSize = 11.5.sp,
+              lineHeight = 16.sp
+            )
+          }
+
+          Spacer(modifier = Modifier.height(12.dp))
+
           Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth()
@@ -799,13 +808,22 @@ private fun OnboardingRegisterView(
           }
 
           if (showError) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-              text = errorMessage,
-              color = Color(0xFFDC2626),
-              fontSize = 12.sp,
-              fontWeight = FontWeight.Medium
-            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = Color(0xFFFEE2E2),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("register_error_banner")
+            ) {
+              Text(
+                text = errorMessage,
+                color = Color(0xFFDC2626),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(10.dp)
+              )
+            }
           }
 
           pendingApprovalMessage?.let { pendingMsg ->
@@ -829,7 +847,7 @@ private fun OnboardingRegisterView(
                   fontWeight = FontWeight.Bold
                 )
                 Text(
-                  text = "Your account status is set to pending. Once the Manager approves your account in the dashboard, you can sign in.",
+                  text = "Your account status is set to pending. Once the Manager approves your account in the dashboard, tap Sign in with Google.",
                   color = Color(0xFF78350F),
                   fontSize = 11.5.sp
                 )
@@ -837,107 +855,9 @@ private fun OnboardingRegisterView(
             }
           }
 
-          Spacer(modifier = Modifier.height(14.dp))
-
-          // Primary "Sign up" Button
-          Button(
-            onClick = {
-              val cleanPhone = phone.trim()
-              val cleanEmail = email.trim()
-              val targetPin = password.trim()
-              if (fullName.isBlank()) {
-                errorMessage = "እባክዎ ሙሉ ስምዎን ያስገቡ (Please enter full name)"
-                showError = true
-                return@Button
-              }
-              if (!viewModel.isLikelyPhoneNumber(cleanPhone)) {
-                errorMessage = "እባክዎ ትክክለኛ ስልክ ቁጥር ያስገቡ (Valid phone number is required for registration)"
-                showError = true
-                return@Button
-              }
-              if (cleanEmail.isBlank() || viewModel.isLikelyPhoneNumber(cleanEmail) || !cleanEmail.contains("@") || !cleanEmail.substringAfter("@").contains(".")) {
-                errorMessage = "እባክዎ ትክክለኛ ኢሜይል ያስገቡ (Valid Email address is required alongside phone number)"
-                showError = true
-                return@Button
-              }
-              if (targetPin.length < 4) {
-                errorMessage = "የይለፍ ቃል ቢያንስ 4 ቁምፊ መሆን አለበት (Password / PIN must be at least 4 characters)"
-                showError = true
-                return@Button
-              }
-              if (!agreeTerms) {
-                errorMessage = "እባክዎ ደንብና ሁኔታዎችን ይቀበሉ (Please agree to terms)"
-                showError = true
-                return@Button
-              }
-              isRegistering = true
-              showError = false
-              pendingApprovalMessage = null
-              viewModel.registerUser(
-                fullName = fullName,
-                email = cleanEmail,
-                phone = cleanPhone,
-                role = selectedRole,
-                pin = targetPin,
-                context = context,
-                onSuccess = {
-                  isRegistering = false
-                  onComplete()
-                },
-                onPendingApproval = { msg ->
-                  isRegistering = false
-                  pendingApprovalMessage = msg
-                },
-                onError = { msg ->
-                  isRegistering = false
-                  errorMessage = msg
-                  showError = true
-                }
-              )
-            },
-            enabled = !isRegistering,
-            colors = ButtonDefaults.buttonColors(containerColor = ObRoyalBlue),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(52.dp)
-              .testTag("register_submit_button")
-          ) {
-            if (isRegistering) {
-              CircularProgressIndicator(
-                modifier = Modifier.size(24.dp),
-                color = GahwaFrothWhite,
-                strokeWidth = 2.5.dp
-              )
-            } else {
-              Text(
-                text = "Sign up",
-                color = GahwaFrothWhite,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
-              )
-            }
-          }
-
           Spacer(modifier = Modifier.height(16.dp))
 
-          // "Sign up with" Divider
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            HorizontalDivider(modifier = Modifier.weight(1f), color = GahwaCardBorder)
-            Text(
-              text = "  Sign up with  ",
-              color = ObTextMuted,
-              fontSize = 11.5.sp
-            )
-            HorizontalDivider(modifier = Modifier.weight(1f), color = GahwaCardBorder)
-          }
-
-          Spacer(modifier = Modifier.height(14.dp))
-
-          // Google Original Logo Sign-Up Button
+          // Single Registration Method: Google Sign-Up
           GoogleSignInOriginalButton(
             text = "Sign up with Google",
             isLoading = isRegistering,
@@ -948,12 +868,24 @@ private fun OnboardingRegisterView(
                 showError = true
                 return@GoogleSignInOriginalButton
               }
+              val cleanCafeName = cafeNameInput.trim()
+              val normCafeCode = normalizeCafeCode(cafeCodeInput)
+              if (isManagerSelected && cleanCafeName.isBlank()) {
+                errorMessage = "እባክዎ የካፌዎን ስም ያስገቡ (Enter your Cafe / Business Name)"
+                showError = true
+                return@GoogleSignInOriginalButton
+              }
+              if (!isManagerSelected && !isValidCafeCode(normCafeCode)) {
+                errorMessage = "እባክዎ ትክክለኛ የካፌ መለያ ኮድ (GHW-XXXXX) ያስገቡ (Enter a valid Cafe Join Code like GHW-7K2M9)"
+                showError = true
+                return@GoogleSignInOriginalButton
+              }
               if (!agreeTerms) {
                 errorMessage = "እባክዎ ደንብና ሁኔታዎችን ይቀበሉ (Please agree to terms)"
                 showError = true
                 return@GoogleSignInOriginalButton
               }
-              val backupPin = password.trim().ifBlank { "G${(100000..999999).random()}" }
+              val backupPin = "G${(100000..999999).random()}"
               isRegistering = true
               showError = false
               pendingApprovalMessage = null
@@ -962,6 +894,9 @@ private fun OnboardingRegisterView(
                 phone = cleanPhone,
                 role = selectedRole,
                 pin = backupPin,
+                waiterSection = selectedWaiterSection,
+                cafeName = cleanCafeName,
+                cafeCode = normCafeCode,
                 onSuccess = {
                   isRegistering = false
                   onComplete()
@@ -979,9 +914,8 @@ private fun OnboardingRegisterView(
             }
           )
 
-          Spacer(modifier = Modifier.height(16.dp))
+          Spacer(modifier = Modifier.height(18.dp))
 
-          // Bottom link: Already have an account? Sign in
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.Center,
@@ -1141,15 +1075,17 @@ private fun OnboardingLoginView(
   onComplete: () -> Unit
 ) {
   val context = LocalContext.current
-  var email by remember { mutableStateOf("") }
-  var password by remember { mutableStateOf("") }
-  var passwordVisible by remember { mutableStateOf(false) }
-  var rememberMe by remember { mutableStateOf(true) }
-  var showForgotDialog by remember { mutableStateOf(false) }
+  val authErrorState by viewModel.authError.collectAsState()
   var showError by remember { mutableStateOf(false) }
   var errorMessage by remember { mutableStateOf("") }
   var isLoggingIn by remember { mutableStateOf(false) }
   val scrollState = rememberScrollState()
+
+  val displayError = when {
+    showError && errorMessage.isNotBlank() -> errorMessage
+    !authErrorState.isNullOrBlank() -> authErrorState!!
+    else -> ""
+  }
 
   AdaptiveContainer(modifier = Modifier.fillMaxSize()) { spec ->
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1163,282 +1099,138 @@ private fun OnboardingLoginView(
               .fillMaxSize()
               .widthIn(max = 520.dp)
               .verticalScroll(scrollState)
-              .padding(horizontal = 24.dp, vertical = 20.dp)
+              .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
           ) {
-          // Title matching screenshot
-          Text(
-            text = "GAHWA CAFE",
-            color = ObNavyHeader,
-            fontSize = 26.sp,
-            fontWeight = FontWeight.ExtraBold,
-            modifier = Modifier.align(Alignment.CenterHorizontally)
-          )
+            Text(
+              text = "GAHWA CAFE",
+              color = ObNavyHeader,
+              fontSize = 26.sp,
+              fontWeight = FontWeight.ExtraBold
+            )
 
-          Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
-          Text(
-            text = "Secure Portal Access • ደህንነቱ የተጠበቀ መግቢያ",
-            color = ObTextMuted,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.align(Alignment.CenterHorizontally)
-          )
+            Text(
+              text = "Secure Portal Access • ደህንነቱ የተጠበቀ መግቢያ",
+              color = ObTextMuted,
+              fontSize = 12.5.sp,
+              fontWeight = FontWeight.Medium
+            )
 
-          Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
-          // 1. Registered Phone Number or Email Field
-          Text(
-            text = "Phone Number or Email • ስልክ ቁጥር ወይም ኢሜይል",
-            color = ObTextMuted,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold
-          )
-          Spacer(modifier = Modifier.height(4.dp))
-          OutlinedTextField(
-            value = email,
-            onValueChange = {
-              email = it
-              showError = false
-            },
-            placeholder = { Text("0911223344 or staff@example.com", color = GahwaPlaceholder, fontSize = 13.5.sp) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-              focusedContainerColor = ObInputBg,
-              unfocusedContainerColor = ObInputBg,
-              focusedBorderColor = ObRoyalBlue,
-              unfocusedBorderColor = ObInputBorder
-            ),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("login_email_input")
-          )
-
-          Spacer(modifier = Modifier.height(14.dp))
-
-          // 2. Password or PIN Field
-          Text(
-            text = "Password or PIN • የይለፍ ቃል / ፒን",
-            color = ObTextMuted,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold
-          )
-          Spacer(modifier = Modifier.height(4.dp))
-          OutlinedTextField(
-            value = password,
-            onValueChange = {
-              password = it
-              showError = false
-            },
-            placeholder = { Text("••••••••••••", color = GahwaPlaceholder, fontSize = 14.sp) },
-            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            trailingIcon = {
-              IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                Icon(
-                  imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                  contentDescription = "Toggle password visibility",
-                  tint = ObTextMuted,
-                  modifier = Modifier.size(20.dp)
-                )
-              }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-              focusedContainerColor = ObInputBg,
-              unfocusedContainerColor = ObInputBg,
-              focusedBorderColor = ObRoyalBlue,
-              unfocusedBorderColor = ObInputBorder
-            ),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("login_password_input")
-          )
-
-          if (showError) {
-            Spacer(modifier = Modifier.height(8.dp))
-            val isPendingWait = errorMessage.contains("Waiting for Admin Approval", ignoreCase = true)
-            if (isPendingWait) {
-              Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xFFFFFBEB),
-                border = BorderStroke(1.dp, Color(0xFFF59E0B)),
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .testTag("waiting_for_admin_approval_banner")
+            Surface(
+              shape = RoundedCornerShape(16.dp),
+              color = ObInputBg,
+              border = BorderStroke(1.dp, ObInputBorder),
+              modifier = Modifier.fillMaxWidth()
+            ) {
+              Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
               ) {
                 Text(
-                  text = errorMessage,
-                  color = Color(0xFF92400E),
+                  text = "One-Tap Google Access • ቀጥታ የጉግል መግቢያ",
+                  color = ObNavyHeader,
+                  fontSize = 14.sp,
+                  fontWeight = FontWeight.Bold
+                )
+                Text(
+                  text = "Sign in with your Google account to open your cafe's portal immediately — whether your Manager pre-added your email or approved your Join Code request. All data syncs privately to your cafe only.",
+                  color = GahwaWarmMuted,
                   fontSize = 12.5.sp,
-                  fontWeight = FontWeight.Bold,
-                  modifier = Modifier.padding(12.dp)
+                  lineHeight = 18.sp
                 )
               }
-            } else {
-              Text(
-                text = errorMessage,
-                color = Color(0xFFDC2626),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-              )
-            }
-          }
-
-          Spacer(modifier = Modifier.height(12.dp))
-
-          // Row: "Remember me" on left, "Forgot password?" on right
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Checkbox(
-                checked = rememberMe,
-                onCheckedChange = { rememberMe = it },
-                colors = CheckboxDefaults.colors(
-                  checkedColor = ObRoyalBlue,
-                  uncheckedColor = GahwaCardBorder
-                ),
-                modifier = Modifier.testTag("login_remember_checkbox")
-              )
-              Text(
-                text = "Remember me",
-                color = GahwaWarmMuted,
-                fontSize = 12.5.sp
-              )
             }
 
-            Text(
-              text = "Forgot password?",
-              color = ObRoyalBlue,
-              fontSize = 12.5.sp,
-              fontWeight = FontWeight.SemiBold,
-              modifier = Modifier
-                .clickable { showForgotDialog = true }
-                .testTag("login_forgot_password_btn")
-            )
-          }
-
-          Spacer(modifier = Modifier.height(18.dp))
-
-          // Primary "Sign in" Button
-          Button(
-            onClick = {
-              val cleanId = email.trim()
-              val cleanPass = password.trim()
-              if (cleanId.isBlank() || cleanPass.isBlank()) {
-                errorMessage = "እባክዎ ስልክ ቁጥር ወይም ኢሜይል እና የይለፍ ቃል ያስገቡ (Please enter your registered Phone number or Email and Password)"
-                showError = true
-                return@Button
+            if (displayError.isNotBlank()) {
+              Spacer(modifier = Modifier.height(14.dp))
+              val isPendingWait = displayError.contains("Waiting for Admin Approval", ignoreCase = true)
+              if (isPendingWait) {
+                Surface(
+                  shape = RoundedCornerShape(12.dp),
+                  color = Color(0xFFFFFBEB),
+                  border = BorderStroke(1.dp, Color(0xFFF59E0B)),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("waiting_for_admin_approval_banner")
+                ) {
+                  Text(
+                    text = displayError,
+                    color = Color(0xFF92400E),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(12.dp)
+                  )
+                }
+              } else {
+                Surface(
+                  shape = RoundedCornerShape(10.dp),
+                  color = Color(0xFFFEE2E2),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("login_error_banner")
+                ) {
+                  Text(
+                    text = displayError,
+                    color = Color(0xFFDC2626),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(10.dp)
+                  )
+                }
               }
-              isLoggingIn = true
-              showError = false
-              viewModel.loginUser(
-                email = cleanId,
-                pin = cleanPass,
-                context = if (rememberMe) context else null,
-                onSuccess = {
-                  isLoggingIn = false
-                  onComplete()
-                },
-                onError = { msg ->
-                  isLoggingIn = false
-                  errorMessage = msg
-                  showError = true
-                }
-              )
-            },
-            enabled = !isLoggingIn,
-            colors = ButtonDefaults.buttonColors(containerColor = ObRoyalBlue),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(52.dp)
-              .testTag("login_submit_button")
-          ) {
-            if (isLoggingIn) {
-              CircularProgressIndicator(
-                modifier = Modifier.size(24.dp),
-                color = GahwaFrothWhite,
-                strokeWidth = 2.5.dp
-              )
-            } else {
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // Single Sign-In Method: Google Sign-In
+            GoogleSignInOriginalButton(
+              text = "Sign in with Google",
+              isLoading = isLoggingIn,
+              onClick = {
+                isLoggingIn = true
+                showError = false
+                viewModel.clearAuthError()
+                viewModel.signInWithGoogle(
+                  context = context,
+                  onSuccess = {
+                    isLoggingIn = false
+                    onComplete()
+                  },
+                  onError = { err ->
+                    isLoggingIn = false
+                    errorMessage = err
+                    showError = true
+                  }
+                )
+              }
+            )
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.Center,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
               Text(
-                text = "Sign In",
-                color = GahwaFrothWhite,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
+                text = "Don't have an account? ",
+                color = GahwaWarmMuted,
+                fontSize = 13.sp
+              )
+              Text(
+                text = "Sign up",
+                color = ObRoyalBlue,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                  .clickable(onClick = onNavigateToRegister)
+                  .testTag("login_goto_register_btn")
               )
             }
-          }
-
-          Spacer(modifier = Modifier.height(20.dp))
-
-          // "Sign in with" Divider
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            HorizontalDivider(modifier = Modifier.weight(1f), color = GahwaCardBorder)
-            Text(
-              text = "  Sign in with  ",
-              color = ObTextMuted,
-              fontSize = 11.5.sp
-            )
-            HorizontalDivider(modifier = Modifier.weight(1f), color = GahwaCardBorder)
-          }
-
-          Spacer(modifier = Modifier.height(14.dp))
-
-          // Google Original Logo Sign-In Button
-          GoogleSignInOriginalButton(
-            text = "Sign in with Google",
-            isLoading = isLoggingIn,
-            onClick = {
-              isLoggingIn = true
-              showError = false
-              viewModel.signInWithGoogle(
-                context = context,
-                onSuccess = {
-                  isLoggingIn = false
-                  onComplete()
-                },
-                onError = { err ->
-                  isLoggingIn = false
-                  errorMessage = err
-                  showError = true
-                }
-              )
-            }
-          )
-
-          Spacer(modifier = Modifier.height(20.dp))
-
-          // Bottom link: Don't have an account? Sign up
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Text(
-              text = "Don't have an account? ",
-              color = GahwaWarmMuted,
-              fontSize = 13.sp
-            )
-            Text(
-              text = "Sign up",
-              color = ObRoyalBlue,
-              fontSize = 13.sp,
-              fontWeight = FontWeight.Bold,
-              modifier = Modifier
-                .clickable(onClick = onNavigateToRegister)
-                .testTag("login_goto_register_btn")
-            )
-          }
 
             Spacer(modifier = Modifier.height(16.dp))
           }
@@ -1563,88 +1355,6 @@ private fun OnboardingLoginView(
             loginFormContent()
           }
         }
-      }
-
-      if (showForgotDialog) {
-        var resetIdentifier by remember(email) { mutableStateOf(email) }
-        var resetStatusMsg by remember { mutableStateOf<String?>(null) }
-        var resetIsError by remember { mutableStateOf(false) }
-
-        AlertDialog(
-          onDismissRequest = { showForgotDialog = false },
-          title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Icon(Icons.Default.Info, contentDescription = null, tint = GahwaCaramelAccent)
-              Spacer(modifier = Modifier.width(8.dp))
-              Text("የይለፍ ቃል ዳግም ማስጀመር (Forgot Password)", fontWeight = FontWeight.Bold, fontSize = 15.5.sp, color = GahwaRoastPrimary)
-            }
-          },
-          text = {
-            ProvideSafeTextToolbar {
-            Column(
-              modifier = Modifier.verticalScroll(rememberScrollState()),
-              verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-            Text(
-              text = "የይለፍ ቃልዎን ወይም PIN ከረሱ ስምዎን፣ ስልክ ቁጥርዎን ወይም ኢሜይልዎን ያስገቡና ለስራ አስኪያጁ (Manager) የዳግም ማስጀመሪያ ጥያቄ ይላኩ።",
-              fontSize = 13.sp,
-              color = GahwaRoastPrimary,
-              lineHeight = 19.sp
-            )
-            OutlinedTextField(
-              value = resetIdentifier,
-              onValueChange = {
-                resetIdentifier = it
-                resetStatusMsg = null
-              },
-              label = { Text("Phone, Email or Full Name") },
-              placeholder = { Text("0911223344 or staff@example.com") },
-              singleLine = true,
-              shape = RoundedCornerShape(12.dp),
-              modifier = Modifier
-                .fillMaxWidth()
-                .testTag("forgot_password_identifier_input")
-            )
-            resetStatusMsg?.let { msg ->
-              Text(
-                text = msg,
-                color = if (resetIsError) Color(0xFFDC2626) else Color(0xFF15803D),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-              )
-            }
-          }
-            }
-        },
-        confirmButton = {
-          Button(
-            onClick = {
-              viewModel.requestPasswordReset(
-                identifier = resetIdentifier,
-                onSuccess = { matchedName ->
-                  resetIsError = false
-                  resetStatusMsg = "ለ $matchedName የይለፍ ቃል መቀየሪያ ጥያቄ ለስራ አስኪያጁ ተልኳል። (Reset request sent to Manager!)"
-                },
-                onError = { err ->
-                  resetIsError = true
-                  resetStatusMsg = err
-                }
-              )
-            },
-            colors = ButtonDefaults.buttonColors(containerColor = GahwaCaramelAccent),
-            modifier = Modifier.testTag("forgot_password_request_btn")
-          ) {
-            Text("ጥያቄ ላክ (Request Reset)", color = GahwaFrothWhite, fontSize = 12.sp)
-          }
-        },
-        dismissButton = {
-          TextButton(onClick = { showForgotDialog = false }) {
-            Text("ዝጋ (Close)", color = GahwaRoastPrimary)
-          }
-        },
-        containerColor = GahwaFrothWhite,
-        shape = RoundedCornerShape(18.dp)
-      )
       }
     }
   }

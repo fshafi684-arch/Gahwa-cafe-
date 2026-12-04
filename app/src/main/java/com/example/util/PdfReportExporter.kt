@@ -11,6 +11,7 @@ import android.graphics.pdf.PdfDocument
 import androidx.core.content.FileProvider
 import com.example.model.CafeOrder
 import com.example.model.MenuItem
+import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.PaymentStatus
 import com.example.model.WaiterProfile
@@ -39,7 +40,10 @@ data class StaffSalesSummary(
   val name: String,
   val ordersCount: Int,
   val revenue: Double,
-  val profit: Double = 0.0
+  val profit: Double = 0.0,
+  val dineInCount: Int = 0,
+  val takeawayCount: Int = 0,
+  val servedItems: List<ItemSalesSummary> = emptyList()
 )
 
 data class CategorySalesSummary(
@@ -171,6 +175,9 @@ object PdfReportExporter {
     // Orders falling within target time window
     val windowOrders = orders.filter { it.timestamp in startMillis..endMillis }
     val verifiedOrders = windowOrders.filter { it.cashierVerified || it.paymentStatus == PaymentStatus.PAID }
+    val servedCandidateOrders = windowOrders.filter {
+      it.status == OrderStatus.SERVED || it.cashierVerified || it.paymentStatus == PaymentStatus.PAID
+    }
 
     val totalRev = verifiedOrders.sumOf { it.total }
     val totalCogs = verifiedOrders.sumOf { resolveOrderCost(it) }
@@ -227,19 +234,55 @@ object PdfReportExporter {
       )
     }.sortedByDescending { it.profit }.take(5)
 
-    // Staff summary (including profit contribution)
-    val waiterNames = waiters.map { it.name }.toMutableSet()
-    verifiedOrders.forEach { if (it.waiterName.isNotBlank()) waiterNames.add(it.waiterName) }
+    // Staff summary (including profit contribution & per-waiter served items breakdown)
+    val waiterNames = linkedSetOf<String>()
+    waiters.forEach { if (it.name.isNotBlank()) waiterNames.add(it.name) }
+    servedCandidateOrders.forEach { order ->
+      if (order.waiterName.isNotBlank() && waiterNames.none { it.equals(order.waiterName, ignoreCase = true) }) {
+        waiterNames.add(order.waiterName)
+      }
+    }
+
     val staffSummary = waiterNames.map { staffName ->
-      val staffOrders = verifiedOrders.filter { it.waiterName.equals(staffName, ignoreCase = true) }
+      val staffVerifiedOrders = verifiedOrders.filter { it.waiterName.equals(staffName, ignoreCase = true) }
+      val staffServedOrders = servedCandidateOrders.filter { it.waiterName.equals(staffName, ignoreCase = true) }
+
+      val waiterItemsMap = linkedMapOf<String, Triple<Int, Double, Double>>()
+      staffServedOrders.forEach { order ->
+        order.items.forEach { item ->
+          val prev = waiterItemsMap[item.name] ?: Triple(0, 0.0, 0.0)
+          val unitCost = resolveItemUnitCost(item.name, item.menuItemId, item.unitPrice, item.unitCost)
+          val itemRev = item.unitPrice * item.quantity
+          val itemCost = unitCost * item.quantity
+          waiterItemsMap[item.name] = Triple(
+            prev.first + item.quantity,
+            prev.second + itemRev,
+            prev.third + itemCost
+          )
+        }
+      }
+      val waiterServedItems = waiterItemsMap.map { (itemName, stats) ->
+        ItemSalesSummary(
+          name = itemName,
+          quantity = stats.first,
+          revenue = stats.second,
+          cost = stats.third,
+          profit = (stats.second - stats.third).coerceAtLeast(0.0)
+        )
+      }.sortedWith(compareByDescending<ItemSalesSummary> { it.quantity }.thenByDescending { it.revenue })
+
       StaffSalesSummary(
         name = staffName,
-        ordersCount = staffOrders.size,
-        revenue = staffOrders.sumOf { it.total },
-        profit = staffOrders.sumOf { resolveOrderProfit(it) }
+        ordersCount = if (staffVerifiedOrders.isNotEmpty()) staffVerifiedOrders.size else staffServedOrders.size,
+        revenue = staffVerifiedOrders.sumOf { it.total },
+        profit = staffVerifiedOrders.sumOf { resolveOrderProfit(it) },
+        dineInCount = staffServedOrders.count { !it.isTakeaway },
+        takeawayCount = staffServedOrders.count { it.isTakeaway },
+        servedItems = waiterServedItems
       )
-    }.filter { it.ordersCount > 0 || waiters.any { w -> w.name.equals(it.name, ignoreCase = true) } }
-      .sortedByDescending { it.revenue }
+    }.filter {
+      it.ordersCount > 0 || it.servedItems.isNotEmpty() || waiters.any { w -> w.name.equals(it.name, ignoreCase = true) }
+    }.sortedWith(compareByDescending<StaffSalesSummary> { it.revenue }.thenByDescending { it.ordersCount })
 
     // Category revenue & profit breakdown
     // Pair(revenue, cost)
@@ -317,7 +360,7 @@ object PdfReportExporter {
   }
 
   /**
-   * Generates a polished PDF Document using Android's native PdfDocument.
+   * Generates a polished multi-page PDF Document using Android's native PdfDocument.
    * Standard A4 page size: 595 x 842 points.
    */
   fun generatePdfFile(
@@ -325,13 +368,7 @@ object PdfReportExporter {
     reportData: SalesReportData
   ): File {
     val pdfDocument = PdfDocument()
-    val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
-    val page = pdfDocument.startPage(pageInfo)
-    val canvas = page.canvas
-
-    drawReportCanvas(canvas, reportData)
-
-    pdfDocument.finishPage(page)
+    drawPaginatedReport(pdfDocument, reportData)
 
     val reportsDir = File(context.cacheDir, "reports").apply { if (!exists()) mkdirs() }
     val periodPrefix = reportData.period.name.lowercase()
@@ -347,54 +384,127 @@ object PdfReportExporter {
     return file
   }
 
-  private fun drawReportCanvas(canvas: Canvas, data: SalesReportData) {
+  private fun drawPaginatedReport(pdfDocument: PdfDocument, data: SalesReportData) {
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     val pageW = 595f
     val pageH = 842f
     val margin = 28f
     val contentW = pageW - (margin * 2)
+    val footerReserved = 48f
+    val bottomLimit = pageH - margin - footerReserved
 
-    // Background fill
-    paint.color = Color.parseColor("#FAF7F2")
-    canvas.drawRect(0f, 0f, pageW, pageH, paint)
+    var pageNumber = 0
+    var currentPage: PdfDocument.Page? = null
+    var canvas: Canvas? = null
+    var currentY = margin
 
-    // 1. BRAND HEADER BANNER (Espresso Deep Roast)
-    paint.color = Color.parseColor("#38170B")
-    val headerRect = RectF(margin, margin, margin + contentW, margin + 68f)
-    canvas.drawRoundRect(headerRect, 14f, 14f, paint)
+    fun drawPageFooter(c: Canvas, pageNum: Int, includeSignatureLine: Boolean) {
+      val footerY = pageH - margin - 40f
+      paint.color = Color.parseColor("#C4A482")
+      paint.strokeWidth = 1f
+      c.drawLine(margin, footerY, margin + contentW, footerY, paint)
 
-    paint.style = Paint.Style.STROKE
-    paint.strokeWidth = 1.2f
-    paint.color = Color.parseColor("#E8B878")
-    canvas.drawRoundRect(headerRect, 14f, 14f, paint)
-    paint.style = Paint.Style.FILL
+      if (includeSignatureLine) {
+        paint.color = Color.parseColor("#5E2A12")
+        paint.textSize = 8.5f
+        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.ITALIC)
+        c.drawText("Verified & Approved By Manager: _______________________________", margin, footerY + 18f, paint)
+        c.drawText("Signature / Seal: ___________________", margin + 360f, footerY + 18f, paint)
+      }
 
-    paint.color = Color.parseColor("#F9E5CA")
-    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    paint.textSize = 16f
-    canvas.drawText("GAHWA CAFE & ROASTERY • የጋህዋ ካፌ", margin + 16f, margin + 25f, paint)
+      paint.color = Color.GRAY
+      paint.textSize = 7.5f
+      paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+      c.drawText(
+        "Confidential internal document generated by Gahwa Cafe POS & Cloud System • Page $pageNum",
+        margin,
+        footerY + 34f,
+        paint
+      )
+    }
 
-    paint.color = Color.WHITE
-    paint.textSize = 11.5f
-    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    canvas.drawText(
-      "${data.period.titleEn.uppercase()} • ${data.period.titleAm}",
-      margin + 16f,
-      margin + 43f,
-      paint
-    )
+    fun startNewPage(isContinuation: Boolean) {
+      currentPage?.let { prevPage ->
+        canvas?.let { drawPageFooter(it, pageNumber, includeSignatureLine = false) }
+        pdfDocument.finishPage(prevPage)
+      }
+      pageNumber += 1
+      val pageInfo = PdfDocument.PageInfo.Builder(pageW.toInt(), pageH.toInt(), pageNumber).create()
+      val newPage = pdfDocument.startPage(pageInfo)
+      currentPage = newPage
+      val c = newPage.canvas
+      canvas = c
 
-    paint.color = Color.parseColor("#D4B08C")
-    paint.textSize = 9f
-    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-    canvas.drawText(
-      "Period: ${data.dateRangeLabel}  |  Generated: ${data.generatedAt}",
-      margin + 16f,
-      margin + 58f,
-      paint
-    )
+      // Background fill
+      paint.color = Color.parseColor("#FAF7F2")
+      c.drawRect(0f, 0f, pageW, pageH, paint)
 
-    var currentY = margin + 78f
+      if (!isContinuation) {
+        // 1. BRAND HEADER BANNER (Espresso Deep Roast)
+        paint.color = Color.parseColor("#38170B")
+        val headerRect = RectF(margin, margin, margin + contentW, margin + 68f)
+        c.drawRoundRect(headerRect, 14f, 14f, paint)
+
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.2f
+        paint.color = Color.parseColor("#E8B878")
+        c.drawRoundRect(headerRect, 14f, 14f, paint)
+        paint.style = Paint.Style.FILL
+
+        paint.color = Color.parseColor("#F9E5CA")
+        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        paint.textSize = 16f
+        c.drawText("GAHWA CAFE & ROASTERY • የጋህዋ ካፌ", margin + 16f, margin + 25f, paint)
+
+        paint.color = Color.WHITE
+        paint.textSize = 11.5f
+        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        c.drawText(
+          "${data.period.titleEn.uppercase()} • ${data.period.titleAm}",
+          margin + 16f,
+          margin + 43f,
+          paint
+        )
+
+        paint.color = Color.parseColor("#D4B08C")
+        paint.textSize = 9f
+        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+        c.drawText(
+          "Period: ${data.dateRangeLabel}  |  Generated: ${data.generatedAt}",
+          margin + 16f,
+          margin + 58f,
+          paint
+        )
+        currentY = margin + 78f
+      } else {
+        paint.color = Color.parseColor("#38170B")
+        val miniHeaderRect = RectF(margin, margin, margin + contentW, margin + 30f)
+        c.drawRoundRect(miniHeaderRect, 8f, 8f, paint)
+
+        paint.color = Color.parseColor("#F9E5CA")
+        paint.textSize = 10f
+        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        c.drawText(
+          "GAHWA CAFE • ${data.period.titleEn} (${data.dateRangeLabel}) — Continued",
+          margin + 12f,
+          margin + 19f,
+          paint
+        )
+        currentY = margin + 40f
+      }
+    }
+
+    fun ensureSpace(requiredHeight: Float): Canvas {
+      if (currentPage == null) {
+        startNewPage(isContinuation = false)
+      } else if (currentY + requiredHeight > bottomLimit) {
+        startNewPage(isContinuation = true)
+      }
+      return canvas!!
+    }
+
+    startNewPage(isContinuation = false)
+    var activeCanvas = canvas!!
 
     // 2. 4 EXECUTIVE SALES & PROFIT KPI CARDS
     val cardSpacing = 8f
@@ -413,17 +523,17 @@ object PdfReportExporter {
       val cardRect = RectF(left, currentY, left + cardW, currentY + cardH)
 
       paint.color = Color.parseColor(colorHex)
-      canvas.drawRoundRect(cardRect, 10f, 10f, paint)
+      activeCanvas.drawRoundRect(cardRect, 10f, 10f, paint)
 
       paint.color = Color.parseColor("#FDE68A")
       paint.textSize = 7.2f
       paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-      canvas.drawText(label, left + 10f, currentY + 17f, paint)
+      activeCanvas.drawText(label, left + 10f, currentY + 17f, paint)
 
       paint.color = Color.WHITE
       paint.textSize = 13f
       paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-      canvas.drawText(value, left + 10f, currentY + 37f, paint)
+      activeCanvas.drawText(value, left + 10f, currentY + 37f, paint)
     }
 
     currentY += cardH + 10f
@@ -432,17 +542,17 @@ object PdfReportExporter {
     val profitBoxH = 52f
     val profitBoxRect = RectF(margin, currentY, margin + contentW, currentY + profitBoxH)
     paint.color = Color.parseColor("#ECFDF5")
-    canvas.drawRoundRect(profitBoxRect, 10f, 10f, paint)
+    activeCanvas.drawRoundRect(profitBoxRect, 10f, 10f, paint)
     paint.style = Paint.Style.STROKE
     paint.strokeWidth = 1f
     paint.color = Color.parseColor("#86EFAC")
-    canvas.drawRoundRect(profitBoxRect, 10f, 10f, paint)
+    activeCanvas.drawRoundRect(profitBoxRect, 10f, 10f, paint)
     paint.style = Paint.Style.FILL
 
     paint.color = Color.parseColor("#166534")
     paint.textSize = 9.5f
     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    canvas.drawText(
+    activeCanvas.drawText(
       "PROFIT REPORT (${data.period.name}) • የ${data.period.titleAm} ዝርዝር መግለጫ",
       margin + 12f,
       currentY + 16f,
@@ -452,13 +562,13 @@ object PdfReportExporter {
     paint.color = Color.parseColor("#1E293B")
     paint.textSize = 8.2f
     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-    canvas.drawText(
+    activeCanvas.drawText(
       "Verified Orders: ${data.verifiedOrdersCount}/${data.totalOrdersCount}   |   Avg Order: ${data.averageOrderValue.toInt()} ETB   |   Avg Profit/Order: ${data.averageOrderProfit.toInt()} ETB",
       margin + 12f,
       currentY + 31f,
       paint
     )
-    canvas.drawText(
+    activeCanvas.drawText(
       "Dine-In: ${data.dineInRevenue.toInt()} ETB (Profit: ${data.dineInProfit.toInt()} ETB, ${data.dineInCount} orders)   |   Takeaway: ${data.takeawayRevenue.toInt()} ETB (Profit: ${data.takeawayProfit.toInt()} ETB, ${data.takeawayCount} orders)",
       margin + 12f,
       currentY + 44f,
@@ -472,22 +582,23 @@ object PdfReportExporter {
     val rowH = 16f
 
     // 3. PAYMENT CHANNELS AUDIT TABLE
+    activeCanvas = ensureSpace(16f + tableHeaderH + 2f + rowH * 3 + 10f)
     paint.color = Color.parseColor("#38170B")
     paint.textSize = 10.5f
     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    canvas.drawText("1. PAYMENT CHANNELS & SETTLEMENT AUDIT (የክፍያ ዘዴዎች ማጠቃለያ)", margin, currentY + 11f, paint)
+    activeCanvas.drawText("1. PAYMENT CHANNELS & SETTLEMENT AUDIT (የክፍያ ዘዴዎች ማጠቃለያ)", margin, currentY + 11f, paint)
     currentY += 16f
 
     paint.color = Color.parseColor("#EAD8C7")
-    canvas.drawRoundRect(RectF(margin, currentY, margin + tableW, currentY + tableHeaderH), 6f, 6f, paint)
+    activeCanvas.drawRoundRect(RectF(margin, currentY, margin + tableW, currentY + tableHeaderH), 6f, 6f, paint)
 
     paint.color = Color.parseColor("#38170B")
     paint.textSize = 8.2f
     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    canvas.drawText("PAYMENT METHOD", margin + 10f, currentY + 12f, paint)
-    canvas.drawText("TRANSACTIONS", margin + 200f, currentY + 12f, paint)
-    canvas.drawText("TOTAL AMOUNT (ETB)", margin + 330f, currentY + 12f, paint)
-    canvas.drawText("SHARE (%)", margin + 470f, currentY + 12f, paint)
+    activeCanvas.drawText("PAYMENT METHOD", margin + 10f, currentY + 12f, paint)
+    activeCanvas.drawText("TRANSACTIONS", margin + 200f, currentY + 12f, paint)
+    activeCanvas.drawText("TOTAL AMOUNT (ETB)", margin + 330f, currentY + 12f, paint)
+    activeCanvas.drawText("SHARE (%)", margin + 470f, currentY + 12f, paint)
     currentY += tableHeaderH + 2f
 
     val totalVerified = data.totalRevenue.coerceAtLeast(1.0)
@@ -498,67 +609,71 @@ object PdfReportExporter {
     )
 
     payments.forEachIndexed { i, p ->
+      activeCanvas = ensureSpace(rowH)
       paint.color = if (i % 2 == 0) Color.WHITE else Color.parseColor("#F5EBE1")
-      canvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
+      activeCanvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
 
       paint.color = Color.parseColor("#261107")
       paint.textSize = 8.2f
       paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-      canvas.drawText(p.first, margin + 10f, currentY + 11.5f, paint)
-      canvas.drawText(p.second, margin + 200f, currentY + 11.5f, paint)
-      canvas.drawText(p.third, margin + 330f, currentY + 11.5f, paint)
-      canvas.drawText(p.fourth, margin + 470f, currentY + 11.5f, paint)
+      activeCanvas.drawText(p.first, margin + 10f, currentY + 11.5f, paint)
+      activeCanvas.drawText(p.second, margin + 200f, currentY + 11.5f, paint)
+      activeCanvas.drawText(p.third, margin + 330f, currentY + 11.5f, paint)
+      activeCanvas.drawText(p.fourth, margin + 470f, currentY + 11.5f, paint)
       currentY += rowH
     }
 
     currentY += 10f
 
     // 4. TOP PROFITABLE MENU ITEMS
+    activeCanvas = ensureSpace(16f + tableHeaderH + 2f + rowH)
     paint.color = Color.parseColor("#38170B")
     paint.textSize = 10.5f
     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    canvas.drawText("2. TOP SELLING ITEMS & PROFIT (ከፍተኛ ሽያጭ እና ትርፍ ያስገኙ ምግቦች)", margin, currentY + 11f, paint)
+    activeCanvas.drawText("2. TOP SELLING ITEMS & PROFIT (ከፍተኛ ሽያጭ እና ትርፍ ያስገኙ ምግቦች)", margin, currentY + 11f, paint)
     currentY += 16f
 
     paint.color = Color.parseColor("#EAD8C7")
-    canvas.drawRoundRect(RectF(margin, currentY, margin + tableW, currentY + tableHeaderH), 6f, 6f, paint)
+    activeCanvas.drawRoundRect(RectF(margin, currentY, margin + tableW, currentY + tableHeaderH), 6f, 6f, paint)
 
     paint.color = Color.parseColor("#38170B")
     paint.textSize = 8.2f
     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    canvas.drawText("#", margin + 8f, currentY + 12f, paint)
-    canvas.drawText("ITEM NAME", margin + 28f, currentY + 12f, paint)
-    canvas.drawText("QTY", margin + 235f, currentY + 12f, paint)
-    canvas.drawText("REVENUE", margin + 295f, currentY + 12f, paint)
-    canvas.drawText("COGS", margin + 375f, currentY + 12f, paint)
-    canvas.drawText("PROFIT (ETB)", margin + 450f, currentY + 12f, paint)
+    activeCanvas.drawText("#", margin + 8f, currentY + 12f, paint)
+    activeCanvas.drawText("ITEM NAME", margin + 28f, currentY + 12f, paint)
+    activeCanvas.drawText("QTY", margin + 235f, currentY + 12f, paint)
+    activeCanvas.drawText("REVENUE", margin + 295f, currentY + 12f, paint)
+    activeCanvas.drawText("COGS", margin + 375f, currentY + 12f, paint)
+    activeCanvas.drawText("PROFIT (ETB)", margin + 450f, currentY + 12f, paint)
     currentY += tableHeaderH + 2f
 
     if (data.topItems.isEmpty()) {
+      activeCanvas = ensureSpace(rowH)
       paint.color = Color.WHITE
-      canvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
+      activeCanvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
       paint.color = Color.GRAY
       paint.textSize = 8.2f
-      canvas.drawText("No verified sales recorded for this period yet.", margin + 10f, currentY + 11.5f, paint)
+      activeCanvas.drawText("No verified sales recorded for this period yet.", margin + 10f, currentY + 11.5f, paint)
       currentY += rowH
     } else {
       data.topItems.forEachIndexed { i, item ->
+        activeCanvas = ensureSpace(rowH)
         paint.color = if (i % 2 == 0) Color.WHITE else Color.parseColor("#F5EBE1")
-        canvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
+        activeCanvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
 
         paint.color = Color.parseColor("#261107")
         paint.textSize = 8.2f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
         val displayItemName = if (item.name.length > 34) item.name.take(31) + "..." else item.name
-        canvas.drawText("${i + 1}", margin + 8f, currentY + 11.5f, paint)
-        canvas.drawText(displayItemName, margin + 28f, currentY + 11.5f, paint)
-        canvas.drawText("${item.quantity}", margin + 235f, currentY + 11.5f, paint)
-        canvas.drawText("${item.revenue.toInt()} ETB", margin + 295f, currentY + 11.5f, paint)
-        canvas.drawText("${item.cost.toInt()} ETB", margin + 375f, currentY + 11.5f, paint)
+        activeCanvas.drawText("${i + 1}", margin + 8f, currentY + 11.5f, paint)
+        activeCanvas.drawText(displayItemName, margin + 28f, currentY + 11.5f, paint)
+        activeCanvas.drawText("${item.quantity}", margin + 235f, currentY + 11.5f, paint)
+        activeCanvas.drawText("${item.revenue.toInt()} ETB", margin + 295f, currentY + 11.5f, paint)
+        activeCanvas.drawText("${item.cost.toInt()} ETB", margin + 375f, currentY + 11.5f, paint)
 
         paint.color = Color.parseColor("#15803D")
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText("${item.profit.toInt()} ETB", margin + 450f, currentY + 11.5f, paint)
+        activeCanvas.drawText("${item.profit.toInt()} ETB", margin + 450f, currentY + 11.5f, paint)
         currentY += rowH
       }
     }
@@ -566,46 +681,50 @@ object PdfReportExporter {
     currentY += 10f
 
     // 5. STAFF SHIFT PERFORMANCE & PROFIT CONTRIBUTION
+    activeCanvas = ensureSpace(16f + tableHeaderH + 2f + rowH)
     paint.color = Color.parseColor("#38170B")
     paint.textSize = 10.5f
     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    canvas.drawText("3. STAFF PERFORMANCE & PROFIT CONTRIBUTION (የአስተናጋጆች አፈፃፀም እና ትርፍ)", margin, currentY + 11f, paint)
+    activeCanvas.drawText("3. STAFF PERFORMANCE & PROFIT CONTRIBUTION (የአስተናጋጆች አፈፃፀም እና ትርፍ)", margin, currentY + 11f, paint)
     currentY += 16f
 
     paint.color = Color.parseColor("#EAD8C7")
-    canvas.drawRoundRect(RectF(margin, currentY, margin + tableW, currentY + tableHeaderH), 6f, 6f, paint)
+    activeCanvas.drawRoundRect(RectF(margin, currentY, margin + tableW, currentY + tableHeaderH), 6f, 6f, paint)
 
     paint.color = Color.parseColor("#38170B")
     paint.textSize = 8.2f
     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    canvas.drawText("STAFF MEMBER", margin + 10f, currentY + 12f, paint)
-    canvas.drawText("ORDERS SERVED", margin + 210f, currentY + 12f, paint)
-    canvas.drawText("REVENUE (ETB)", margin + 325f, currentY + 12f, paint)
-    canvas.drawText("PROFIT GENERATED", margin + 440f, currentY + 12f, paint)
+    activeCanvas.drawText("STAFF MEMBER", margin + 10f, currentY + 12f, paint)
+    activeCanvas.drawText("ORDERS SERVED", margin + 210f, currentY + 12f, paint)
+    activeCanvas.drawText("REVENUE (ETB)", margin + 325f, currentY + 12f, paint)
+    activeCanvas.drawText("PROFIT GENERATED", margin + 440f, currentY + 12f, paint)
     currentY += tableHeaderH + 2f
 
     if (data.staffSummary.isEmpty()) {
+      activeCanvas = ensureSpace(rowH)
       paint.color = Color.WHITE
-      canvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
+      activeCanvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
       paint.color = Color.GRAY
       paint.textSize = 8.2f
-      canvas.drawText("No staff assignments active.", margin + 10f, currentY + 11.5f, paint)
+      activeCanvas.drawText("No staff assignments active.", margin + 10f, currentY + 11.5f, paint)
       currentY += rowH
     } else {
-      data.staffSummary.take(4).forEachIndexed { i, staff ->
+      data.staffSummary.forEachIndexed { i, staff ->
+        activeCanvas = ensureSpace(rowH)
         paint.color = if (i % 2 == 0) Color.WHITE else Color.parseColor("#F5EBE1")
-        canvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
+        activeCanvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
 
         paint.color = Color.parseColor("#261107")
         paint.textSize = 8.2f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-        canvas.drawText(staff.name, margin + 10f, currentY + 11.5f, paint)
-        canvas.drawText("${staff.ordersCount} orders", margin + 210f, currentY + 11.5f, paint)
-        canvas.drawText("${staff.revenue.toInt()} ETB", margin + 325f, currentY + 11.5f, paint)
+        val displayStaffName = if (staff.name.length > 30) staff.name.take(27) + "..." else staff.name
+        activeCanvas.drawText(displayStaffName, margin + 10f, currentY + 11.5f, paint)
+        activeCanvas.drawText("${staff.ordersCount} orders", margin + 210f, currentY + 11.5f, paint)
+        activeCanvas.drawText("${staff.revenue.toInt()} ETB", margin + 325f, currentY + 11.5f, paint)
 
         paint.color = Color.parseColor("#15803D")
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText("${staff.profit.toInt()} ETB", margin + 440f, currentY + 11.5f, paint)
+        activeCanvas.drawText("${staff.profit.toInt()} ETB", margin + 440f, currentY + 11.5f, paint)
         currentY += rowH
       }
     }
@@ -613,72 +732,161 @@ object PdfReportExporter {
     currentY += 10f
 
     // 6. CATEGORY REVENUE & PROFIT DISTRIBUTION
+    activeCanvas = ensureSpace(16f + tableHeaderH + 2f + rowH)
     paint.color = Color.parseColor("#38170B")
     paint.textSize = 10.5f
     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    canvas.drawText("4. CATEGORY SALES & PROFIT BREAKDOWN (የምርት ምድቦች ሽያጭና ትርፍ)", margin, currentY + 11f, paint)
+    activeCanvas.drawText("4. CATEGORY SALES & PROFIT BREAKDOWN (የምርት ምድቦች ሽያጭና ትርፍ)", margin, currentY + 11f, paint)
     currentY += 16f
 
     paint.color = Color.parseColor("#EAD8C7")
-    canvas.drawRoundRect(RectF(margin, currentY, margin + tableW, currentY + tableHeaderH), 6f, 6f, paint)
+    activeCanvas.drawRoundRect(RectF(margin, currentY, margin + tableW, currentY + tableHeaderH), 6f, 6f, paint)
 
     paint.color = Color.parseColor("#38170B")
     paint.textSize = 8.2f
     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    canvas.drawText("CATEGORY", margin + 10f, currentY + 12f, paint)
-    canvas.drawText("REVENUE", margin + 235f, currentY + 12f, paint)
-    canvas.drawText("COGS", margin + 320f, currentY + 12f, paint)
-    canvas.drawText("PROFIT (ETB)", margin + 395f, currentY + 12f, paint)
-    canvas.drawText("SHARE", margin + 485f, currentY + 12f, paint)
+    activeCanvas.drawText("CATEGORY", margin + 10f, currentY + 12f, paint)
+    activeCanvas.drawText("REVENUE", margin + 235f, currentY + 12f, paint)
+    activeCanvas.drawText("COGS", margin + 320f, currentY + 12f, paint)
+    activeCanvas.drawText("PROFIT (ETB)", margin + 395f, currentY + 12f, paint)
+    activeCanvas.drawText("SHARE", margin + 485f, currentY + 12f, paint)
     currentY += tableHeaderH + 2f
 
     if (data.categorySummary.isEmpty()) {
+      activeCanvas = ensureSpace(rowH)
       paint.color = Color.WHITE
-      canvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
+      activeCanvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
       paint.color = Color.GRAY
       paint.textSize = 8.2f
-      canvas.drawText("No category sales data for this period yet.", margin + 10f, currentY + 11.5f, paint)
+      activeCanvas.drawText("No category sales data for this period yet.", margin + 10f, currentY + 11.5f, paint)
       currentY += rowH
     } else {
       data.categorySummary.take(6).forEachIndexed { i, cat ->
+        activeCanvas = ensureSpace(rowH)
         paint.color = if (i % 2 == 0) Color.WHITE else Color.parseColor("#F5EBE1")
-        canvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
+        activeCanvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
 
         paint.color = Color.parseColor("#261107")
         paint.textSize = 8.2f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
         val catLabel = if (cat.category.length > 32) cat.category.take(29) + "..." else cat.category
-        canvas.drawText(catLabel, margin + 10f, currentY + 11.5f, paint)
-        canvas.drawText("${cat.revenue.toInt()} ETB", margin + 235f, currentY + 11.5f, paint)
-        canvas.drawText("${cat.cost.toInt()} ETB", margin + 320f, currentY + 11.5f, paint)
+        activeCanvas.drawText(catLabel, margin + 10f, currentY + 11.5f, paint)
+        activeCanvas.drawText("${cat.revenue.toInt()} ETB", margin + 235f, currentY + 11.5f, paint)
+        activeCanvas.drawText("${cat.cost.toInt()} ETB", margin + 320f, currentY + 11.5f, paint)
 
         paint.color = Color.parseColor("#15803D")
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText("${cat.profit.toInt()} ETB", margin + 395f, currentY + 11.5f, paint)
+        activeCanvas.drawText("${cat.profit.toInt()} ETB", margin + 395f, currentY + 11.5f, paint)
 
         paint.color = Color.parseColor("#261107")
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-        canvas.drawText(String.format(Locale.US, "%.1f%%", cat.percentage), margin + 485f, currentY + 11.5f, paint)
+        activeCanvas.drawText(String.format(Locale.US, "%.1f%%", cat.percentage), margin + 485f, currentY + 11.5f, paint)
         currentY += rowH
       }
     }
 
-    // 7. FOOTER & VERIFICATION
-    val footerY = pageH - margin - 40f
-    paint.color = Color.parseColor("#C4A482")
-    paint.strokeWidth = 1f
-    canvas.drawLine(margin, footerY, margin + contentW, footerY, paint)
+    currentY += 12f
 
-    paint.color = Color.parseColor("#5E2A12")
-    paint.textSize = 8.5f
-    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.ITALIC)
-    canvas.drawText("Verified & Approved By Manager: _______________________________", margin, footerY + 18f, paint)
-    canvas.drawText("Signature / Seal: ___________________", margin + 360f, footerY + 18f, paint)
+    // 7. WAITERS DAILY SERVED ITEMS BREAKDOWN
+    activeCanvas = ensureSpace(20f + rowH)
+    paint.color = Color.parseColor("#38170B")
+    paint.textSize = 10.5f
+    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    activeCanvas.drawText(
+      "5. WAITERS DAILY SERVED ITEMS BREAKDOWN (እያንዳንዱ አስተናጋጅ ያቀረባቸው ምግቦች እና መጠጦች)",
+      margin,
+      currentY + 11f,
+      paint
+    )
+    currentY += 18f
 
-    paint.color = Color.GRAY
-    paint.textSize = 7.5f
-    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-    canvas.drawText("Confidential internal document generated by Gahwa Cafe POS & Cloud System • Page 1 of 1", margin, footerY + 34f, paint)
+    if (data.staffSummary.isEmpty()) {
+      activeCanvas = ensureSpace(rowH)
+      paint.color = Color.WHITE
+      activeCanvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
+      paint.color = Color.GRAY
+      paint.textSize = 8.2f
+      activeCanvas.drawText("No waiter service records found for this period.", margin + 10f, currentY + 11.5f, paint)
+      currentY += rowH
+    } else {
+      data.staffSummary.forEach { staff ->
+        val waiterBlockHeaderH = 22f
+        val itemTableHeaderH = 16f
+        activeCanvas = ensureSpace(waiterBlockHeaderH + itemTableHeaderH + rowH)
+
+        fun drawWaiterSectionBanner(c: Canvas, isContinued: Boolean) {
+          paint.color = Color.parseColor("#5E2A12")
+          c.drawRoundRect(RectF(margin, currentY, margin + tableW, currentY + waiterBlockHeaderH), 6f, 6f, paint)
+
+          paint.color = Color.parseColor("#F9E5CA")
+          paint.textSize = 8.8f
+          paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+          val titlePrefix = if (isContinued) "${staff.name} (Continued)" else staff.name
+          val totalQty = staff.servedItems.sumOf { it.quantity }
+          c.drawText(
+            "$titlePrefix  •  ${staff.ordersCount} Orders (In: ${staff.dineInCount}, Out: ${staff.takeawayCount})  •  $totalQty Items  •  ${staff.revenue.toInt()} ETB",
+            margin + 10f,
+            currentY + 14.5f,
+            paint
+          )
+          currentY += waiterBlockHeaderH + 2f
+
+          paint.color = Color.parseColor("#EAD8C7")
+          c.drawRect(margin, currentY, margin + tableW, currentY + itemTableHeaderH, paint)
+          paint.color = Color.parseColor("#38170B")
+          paint.textSize = 7.8f
+          paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+          c.drawText("SERVED ITEM (ምግብ / መጠጥ)", margin + 10f, currentY + 11f, paint)
+          c.drawText("QTY", margin + 275f, currentY + 11f, paint)
+          c.drawText("REVENUE (ETB)", margin + 350f, currentY + 11f, paint)
+          c.drawText("PROFIT (ETB)", margin + 455f, currentY + 11f, paint)
+          currentY += itemTableHeaderH
+        }
+
+        drawWaiterSectionBanner(activeCanvas, isContinued = false)
+
+        if (staff.servedItems.isEmpty()) {
+          activeCanvas = ensureSpace(rowH)
+          paint.color = Color.WHITE
+          activeCanvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
+          paint.color = Color.GRAY
+          paint.textSize = 8f
+          paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.ITALIC)
+          activeCanvas.drawText("No served dishes or drinks recorded for this period.", margin + 10f, currentY + 11.5f, paint)
+          currentY += rowH
+        } else {
+          staff.servedItems.forEachIndexed { idx, item ->
+            if (currentY + rowH > bottomLimit) {
+              startNewPage(isContinuation = true)
+              activeCanvas = canvas!!
+              drawWaiterSectionBanner(activeCanvas, isContinued = true)
+            }
+            paint.color = if (idx % 2 == 0) Color.WHITE else Color.parseColor("#F5EBE1")
+            activeCanvas.drawRect(margin, currentY, margin + tableW, currentY + rowH, paint)
+
+            paint.color = Color.parseColor("#261107")
+            paint.textSize = 8.2f
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            val itemLabel = if (item.name.length > 38) item.name.take(35) + "..." else item.name
+            activeCanvas.drawText(itemLabel, margin + 10f, currentY + 11.5f, paint)
+            activeCanvas.drawText("${item.quantity}", margin + 275f, currentY + 11.5f, paint)
+            activeCanvas.drawText("${item.revenue.toInt()} ETB", margin + 350f, currentY + 11.5f, paint)
+
+            paint.color = Color.parseColor("#15803D")
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            activeCanvas.drawText("${item.profit.toInt()} ETB", margin + 455f, currentY + 11.5f, paint)
+            currentY += rowH
+          }
+        }
+        currentY += 8f
+      }
+    }
+
+    // Finish final page with manager verification footer
+    currentPage?.let { lastPage ->
+      canvas?.let { drawPageFooter(it, pageNumber, includeSignatureLine = true) }
+      pdfDocument.finishPage(lastPage)
+    }
   }
 
   /**

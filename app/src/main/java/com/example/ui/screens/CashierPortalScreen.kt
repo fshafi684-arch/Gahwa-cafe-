@@ -65,10 +65,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
@@ -102,6 +102,7 @@ import com.example.model.CashierProfile
 import com.example.model.CashierTab
 import com.example.model.PaymentMethod
 import com.example.model.PaymentStatus
+import com.example.model.ServewareStatus
 import com.example.ui.CafeViewModel
 import com.example.ui.theme.AdaptiveContainer
 import com.example.ui.theme.GahwaAmberBg
@@ -149,6 +150,9 @@ fun CashierPortalScreen(
   }
 
   val orders by viewModel.orders.collectAsState()
+  val waiters by viewModel.waiters.collectAsState()
+  val servewareRecords by viewModel.servewareRecords.collectAsState()
+  val shiftReconciliations by viewModel.shiftReconciliations.collectAsState()
   val cashiers by viewModel.cashiers.collectAsState()
   val selectedCashier by viewModel.selectedCashier.collectAsState()
   val currentUser by viewModel.currentUser.collectAsState()
@@ -172,12 +176,17 @@ fun CashierPortalScreen(
   val timeFormat = remember { SimpleDateFormat("hh:mm:ss a", Locale.getDefault()) }
   val formattedTime = timeFormat.format(Date(currentTimeMillis))
 
-  // Calculations - Order Verification Pipeline
+  // Calculations - Order Verification Pipeline, Serveware & EOD
   val pendingOrders = orders.filter { !it.cashierVerified }
   val verifiedOrders = orders.filter { it.cashierVerified }
   val totalPendingAmount = pendingOrders.sumOf { it.total }
   val totalVerifiedAmount = verifiedOrders.sumOf { it.total }
   val totalOrdersAmount = orders.sumOf { it.total }
+  val pendingServewareCount = servewareRecords.count { it.status != ServewareStatus.CASHIER_VERIFIED }
+  val eodReconciliations = remember(orders, waiters, shiftReconciliations) {
+    viewModel.getAllWaitersShiftReconciliations()
+  }
+  val pendingEodCount = eodReconciliations.count { !it.cashierVerified && (it.totalOrders > 0 || it.isSubmitted) }
 
   AdaptiveContainer(
     modifier = modifier
@@ -215,11 +224,12 @@ fun CashierPortalScreen(
         totalAmount = totalOrdersAmount
       )
 
-      // Tabs: Order Verification Pipeline
-      TabRow(
+      // Tabs: Order Verification, Serveware Control & EOD Payment Collections
+      ScrollableTabRow(
         selectedTabIndex = currentTab.ordinal,
         containerColor = HbWarmCream,
         contentColor = HbCaramel,
+        edgePadding = 8.dp,
         indicator = { tabPositions ->
           TabRowDefaults.SecondaryIndicator(
             Modifier.tabIndicatorOffset(tabPositions[currentTab.ordinal]),
@@ -232,7 +242,10 @@ fun CashierPortalScreen(
           val badgeCount = when (tab) {
             CashierTab.PENDING -> pendingOrders.size
             CashierTab.VERIFIED -> verifiedOrders.size
+            CashierTab.SERVEWARE -> pendingServewareCount
+            CashierTab.EOD_COLLECTIONS -> pendingEodCount
           }
+          val isAlertBadge = (tab == CashierTab.PENDING || tab == CashierTab.SERVEWARE || tab == CashierTab.EOD_COLLECTIONS)
           Tab(
             selected = currentTab == tab,
             onClick = { currentTab = tab },
@@ -242,7 +255,7 @@ fun CashierPortalScreen(
                 Text(
                   text = tab.amharic,
                   fontWeight = if (currentTab == tab) FontWeight.Bold else FontWeight.Medium,
-                  fontSize = 14.sp,
+                  fontSize = 13.5.sp,
                   color = if (currentTab == tab) HbCaramel else HbDarkRoast
                 )
                 if (badgeCount > 0) {
@@ -251,7 +264,7 @@ fun CashierPortalScreen(
                     modifier = Modifier
                       .clip(CircleShape)
                       .background(
-                        if (tab == CashierTab.PENDING) GahwaRedText
+                        if (isAlertBadge) GahwaRedText
                         else if (currentTab == tab) HbCaramel
                         else GahwaSolidCardBorder
                       )
@@ -260,7 +273,7 @@ fun CashierPortalScreen(
                   ) {
                     Text(
                       text = "$badgeCount",
-                      color = if (tab == CashierTab.PENDING || currentTab == tab) HbFrothWhite else HbDarkRoast,
+                      color = if (isAlertBadge || currentTab == tab) HbFrothWhite else HbDarkRoast,
                       fontSize = 11.sp,
                       fontWeight = FontWeight.Bold
                     )
@@ -272,7 +285,7 @@ fun CashierPortalScreen(
         }
       }
 
-      // Tab Content: Pending Order Verification vs Verified to Kitchen
+      // Tab Content: Pending Orders, Verified Orders, Serveware Verification & EOD Collections
       Box(
         modifier = Modifier
           .fillMaxSize()
@@ -297,6 +310,72 @@ fun CashierPortalScreen(
             VerifiedOrdersView(
               orders = verifiedOrders,
               isTabletOrWide = spec.isTabletOrWide
+            )
+          }
+
+          CashierTab.SERVEWARE -> {
+            CashierServewareVerificationView(
+              servewareRecords = servewareRecords,
+              waiterNames = waiters.map { it.name },
+              activeCashierName = activeCashierName,
+              isTabletOrWide = spec.isTabletOrWide,
+              onVerifyServeware = { recordId, verifiedCounts, note, expectedOverride ->
+                viewModel.verifyServewareByCashier(
+                  recordId = recordId,
+                  cashierName = activeCashierName,
+                  verifiedCounts = verifiedCounts,
+                  note = note,
+                  expectedOverride = expectedOverride
+                )
+                scope.launch {
+                  snackbarHostState.showSnackbar("✓ የተመለሱ ዕቃዎች በካሼር ተረጋግጠዋል!")
+                }
+              },
+              onEditExpectedServeware = { recordId, updatedExpected, note ->
+                viewModel.updateExpectedServeware(recordId, updatedExpected, note)
+                scope.launch {
+                  snackbarHostState.showSnackbar("✓ የወጡ ዕቃዎች ብዛት (${updatedExpected.formatSummaryAm()}) ተስተካክሏል።")
+                }
+              },
+              onAddAdditionalServeware = { recordId, additional, note ->
+                viewModel.addAdditionalServewareToRecord(recordId, additional, note)
+                scope.launch {
+                  snackbarHostState.showSnackbar("✓ ተጨማሪ ዕቃ (${additional.formatSummaryAm()}) ተመዝግቧል።")
+                }
+              },
+              onIssueExtraServeware = { tableNumber, location, waiterName, extra, reason ->
+                viewModel.issueExtraServeware(
+                  tableNumber = tableNumber,
+                  tableLocation = location,
+                  waiterName = waiterName,
+                  extra = extra,
+                  reason = reason
+                )
+                scope.launch {
+                  snackbarHostState.showSnackbar("✓ ለጠረጴዛ $tableNumber ተጨማሪ ዕቃ (${extra.formatSummaryAm()}) ተመዝግቧል።")
+                }
+              }
+            )
+          }
+
+          CashierTab.EOD_COLLECTIONS -> {
+            CashierEodCollectionsView(
+              reconciliations = eodReconciliations,
+              servewareRecords = servewareRecords,
+              activeCashierName = activeCashierName,
+              isTabletOrWide = spec.isTabletOrWide,
+              onVerifyWaiterShift = { waiterName, collectedCash, verifiedDigitalAmount, note ->
+                viewModel.verifyWaiterShiftByCashier(
+                  waiterName = waiterName,
+                  cashierName = activeCashierName,
+                  collectedCash = collectedCash,
+                  verifiedDigitalAmount = verifiedDigitalAmount,
+                  note = note
+                )
+                scope.launch {
+                  snackbarHostState.showSnackbar("✓ የ$waiterName የቀን ሂሳብ በካሼር ተሰብስቦ ተረጋግጧል!")
+                }
+              }
             )
           }
         }

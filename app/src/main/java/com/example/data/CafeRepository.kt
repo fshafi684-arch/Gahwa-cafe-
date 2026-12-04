@@ -14,12 +14,19 @@ import com.example.data.local.UserDao
 import com.example.data.local.UserEntity
 import com.example.data.local.CafeTableDao
 import com.example.data.local.CafeTableEntity
+import com.example.data.local.ServewareDao
+import com.example.data.local.ServewareEntity
+import com.example.data.local.ShiftReconciliationDao
+import com.example.data.local.ShiftReconciliationEntity
 import com.example.model.APPROVAL_STATUS_APPROVED
 import com.example.model.APPROVAL_STATUS_PENDING
 import com.example.model.CloudSyncStatus
 import com.example.model.MSG_WAITING_FOR_ADMIN_APPROVAL
 import com.example.model.RegisteredStaffAccount
 import com.example.model.UserProfile
+import com.example.model.generateCafeCode
+import com.example.model.isValidCafeCode
+import com.example.model.normalizeCafeCode
 import com.example.data.sync.NetworkConnectivityMonitor
 import com.example.model.CafeOrder
 import com.example.model.CafeTable
@@ -37,9 +44,14 @@ import com.example.model.CashierProfile
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.PaymentStatus
+import com.example.model.ServewareBundle
+import com.example.model.ServewareControlRecord
+import com.example.model.ServewareStatus
 import com.example.model.TableCleanliness
 import com.example.model.WaiterProfile
 import com.example.model.WaiterShiftReconciliation
+import com.example.model.buildReconciliationId
+import com.example.model.calculateExpectedServeware
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -60,7 +72,10 @@ class CafeRepository {
   private var recipeDao: RecipeDao? = null
   private var userDao: UserDao? = null
   private var tableDao: CafeTableDao? = null
+  private var servewareDao: ServewareDao? = null
+  private var shiftReconciliationDao: ShiftReconciliationDao? = null
   private var firebaseSync: FirebaseSyncService? = null
+  private var appContext: Context? = null
   private val repoScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
   private var networkMonitor: NetworkConnectivityMonitor? = null
 
@@ -70,8 +85,15 @@ class CafeRepository {
   private val _registeredAccounts = MutableStateFlow<List<RegisteredStaffAccount>>(emptyList())
   val registeredAccounts: StateFlow<List<RegisteredStaffAccount>> = _registeredAccounts.asStateFlow()
 
+  @Volatile private var cloudManagerLockKnown: Boolean = false
   private val _hasRegisteredManager = MutableStateFlow(false)
   val hasRegisteredManager: StateFlow<Boolean> = _hasRegisteredManager.asStateFlow()
+
+  private val _activeCafeId = MutableStateFlow("")
+  val activeCafeId: StateFlow<String> = _activeCafeId.asStateFlow()
+
+  private val _activeCafeName = MutableStateFlow("")
+  val activeCafeName: StateFlow<String> = _activeCafeName.asStateFlow()
 
   private val _passwordResetRequests = MutableStateFlow<Set<String>>(emptySet())
   val passwordResetRequests: StateFlow<Set<String>> = _passwordResetRequests.asStateFlow()
@@ -95,6 +117,7 @@ class CafeRepository {
   val isSyncingPendingOrders: StateFlow<Boolean> = _isSyncingPendingOrders.asStateFlow()
 
   fun initDatabase(context: Context) {
+    appContext = context.applicationContext
     val db = CafeDatabase.getDatabase(context)
     cafeDatabase = db
     val dao = db.orderDao()
@@ -107,13 +130,41 @@ class CafeRepository {
     userDao = uDao
     val tDao = db.tableDao()
     tableDao = tDao
+    val swDao = db.servewareDao()
+    servewareDao = swDao
+    val srDao = db.shiftReconciliationDao()
+    shiftReconciliationDao = srDao
+
+    val sessionPrefs = context.getSharedPreferences("gahwa_auth_session", Context.MODE_PRIVATE)
+    val savedCafeId = sessionPrefs.getString("cafe_id", "").orEmpty()
+    val savedCafeName = sessionPrefs.getString("cafe_name", "").orEmpty()
+    if (savedCafeId.isNotBlank()) {
+      _activeCafeId.value = normalizeCafeCode(savedCafeId)
+    }
+    if (savedCafeName.isNotBlank()) {
+      _activeCafeName.value = savedCafeName
+    }
 
     initFirebase(context)
+    if (_activeCafeId.value.isNotBlank()) {
+      firebaseSync?.setActiveCafeContext(_activeCafeId.value, _activeCafeName.value)
+    }
 
-    // Commercial production release: no pre-seeded sample staff accounts.
-    // Users and the single allowed Manager register directly in the app.
+    // Multi-cafe commercial release: no pre-seeded sample staff accounts.
+    // Cafes create independent workspaces and Managers/Staff register directly in the app.
     repoScope.launch {
       refreshUsersList()
+      if (_activeCafeId.value.isBlank()) {
+        val inferred = getCurrentEntities().firstOrNull { it.cafeId.isNotBlank() }
+        if (inferred != null) {
+          val normId = normalizeCafeCode(inferred.cafeId)
+          _activeCafeId.value = normId
+          if (_activeCafeName.value.isBlank() && inferred.cafeName.isNotBlank()) {
+            _activeCafeName.value = inferred.cafeName
+          }
+          firebaseSync?.setActiveCafeContext(normId, _activeCafeName.value)
+        }
+      }
     }
 
     // Seed/Load table states in the database
@@ -186,6 +237,30 @@ class CafeRepository {
       // Collect pending sync count
       val pending = dao.getPendingSyncOrders()
       _pendingSyncCount.value = pending.size
+
+      // Load durable serveware tracking records
+      val savedServeware = swDao.getAllRecords().map { it.toDomainModel() }
+      if (savedServeware.isNotEmpty()) {
+        _servewareRecords.update { current ->
+          val map = current.associateBy { it.orderId }.toMutableMap()
+          savedServeware.forEach { rec -> if (!map.containsKey(rec.orderId)) map[rec.orderId] = rec }
+          map.values.sortedByDescending { it.createdAt }
+        }
+      }
+      // Ensure any persisted dine-in orders lacking a serveware record get one derived automatically
+      _orders.value.forEach { ord ->
+        ensureServewareRecordForOrder(ord, syncToCloud = false)
+      }
+
+      // Load durable EOD shift reconciliations
+      val savedRecons = srDao.getAllReconciliations().map { it.toDomainModel() }
+      if (savedRecons.isNotEmpty()) {
+        _shiftReconciliations.update { current ->
+          val map = current.toMutableMap()
+          savedRecons.forEach { rec -> map.putIfAbsent(rec.waiterName, rec) }
+          map
+        }
+      }
     }
 
     // Seed & Observe Inventory and Recipe tables
@@ -484,6 +559,7 @@ class CafeRepository {
       note = note
     )
     _bankDeposits.update { listOf(deposit) + it }
+    firebaseSync?.syncBankDeposit(deposit)
     return deposit
   }
 
@@ -521,6 +597,9 @@ class CafeRepository {
   private val _shiftReconciliations = MutableStateFlow<Map<String, WaiterShiftReconciliation>>(emptyMap())
   val shiftReconciliations: StateFlow<Map<String, WaiterShiftReconciliation>> = _shiftReconciliations.asStateFlow()
 
+  private val _servewareRecords = MutableStateFlow<List<ServewareControlRecord>>(emptyList())
+  val servewareRecords: StateFlow<List<ServewareControlRecord>> = _servewareRecords.asStateFlow()
+
   private var nextOrderNumber = 101
 
   fun wipeAndResetAllData(context: Context) {
@@ -531,18 +610,25 @@ class CafeRepository {
       tableDao?.clearAllTables()
       inventoryDao?.clearAll()
       recipeDao?.clearAll()
+      servewareDao?.clearAll()
+      shiftReconciliationDao?.clearAll()
 
       // 2. Clear in-memory state
       _orders.value = emptyList()
       _activeLowStockAlerts.value = emptyList()
       _bankDeposits.value = emptyList()
       _shiftReconciliations.value = emptyMap()
+      _servewareRecords.value = emptyList()
       _waiters.value = emptyList()
       _cashiers.value = emptyList()
       _selectedCashier.value = null
       _users.value = emptyList()
       _registeredAccounts.value = emptyList()
+      cloudManagerLockKnown = false
       _hasRegisteredManager.value = false
+      _activeCafeId.value = ""
+      _activeCafeName.value = ""
+      firebaseSync?.clearActiveCafeContext()
       _passwordResetRequests.value = emptySet()
 
       // 3. Clear app session/data SharedPreferences (intentionally preserving gahwa_license_vault)
@@ -557,6 +643,7 @@ class CafeRepository {
   }
 
   fun initFirebase(context: Context) {
+    appContext = context.applicationContext
     if (firebaseSync == null) {
       try {
         val service = FirebaseSyncService(context)
@@ -576,10 +663,92 @@ class CafeRepository {
         service.startRealtimeOrdersSync { remoteOrders ->
           _orders.update { current ->
             val currentMap = current.associateBy { it.id }.toMutableMap()
+            val toPersist = mutableListOf<OrderEntity>()
             for (remote in remoteOrders) {
+              val local = currentMap[remote.id]
+              if (local == null || !local.syncPending) {
+                currentMap[remote.id] = remote
+                toPersist.add(OrderEntity.fromDomainModel(remote, isSynced = true, syncPending = false))
+              }
+            }
+            if (toPersist.isNotEmpty()) {
+              orderDao?.let { dao ->
+                repoScope.launch {
+                  dao.insertOrders(toPersist)
+                }
+              }
+            }
+            currentMap.values.sortedByDescending { it.timestamp }
+          }
+          remoteOrders.forEach { remote ->
+            ensureServewareRecordForOrder(remote, syncToCloud = false)
+          }
+        }
+        service.setOnOrderSyncedListener { orderId ->
+          _orders.update { list ->
+            list.map { if (it.id == orderId) it.copy(isSyncedToCloud = true, syncPending = false) else it }
+          }
+          orderDao?.let { dao ->
+            repoScope.launch {
+              dao.updateSyncStatus(orderId, isSynced = true, syncPending = false)
+            }
+          }
+        }
+        service.startRealtimeBankDepositsSync { remoteDeposits ->
+          _bankDeposits.update { current ->
+            val currentMap = current.associateBy { it.id }.toMutableMap()
+            for (remote in remoteDeposits) {
               currentMap[remote.id] = remote
             }
             currentMap.values.sortedByDescending { it.timestamp }
+          }
+        }
+        service.startRealtimeServewareSync { remoteRecords ->
+          _servewareRecords.update { current ->
+            val map = current.associateBy { it.id }.toMutableMap()
+            val toPersist = mutableListOf<ServewareEntity>()
+            for (remote in remoteRecords) {
+              val local = map[remote.id]
+              if (local == null || remote.status.ordinal >= local.status.ordinal) {
+                map[remote.id] = remote
+                toPersist.add(ServewareEntity.fromDomainModel(remote))
+              }
+            }
+            if (toPersist.isNotEmpty()) {
+              servewareDao?.let { dao ->
+                repoScope.launch { dao.insertRecords(toPersist) }
+              }
+            }
+            map.values.sortedByDescending { it.createdAt }
+          }
+        }
+        service.startRealtimeShiftReconciliationsSync { remoteRecons ->
+          _shiftReconciliations.update { current ->
+            val map = current.toMutableMap()
+            val toPersist = mutableListOf<ShiftReconciliationEntity>()
+            for (remote in remoteRecons) {
+              val local = map[remote.waiterName]
+              if (local == null || remote.cashierVerified || !local.cashierVerified) {
+                map[remote.waiterName] = remote
+                toPersist.add(ShiftReconciliationEntity.fromDomainModel(remote))
+              }
+            }
+            if (toPersist.isNotEmpty()) {
+              shiftReconciliationDao?.let { dao ->
+                repoScope.launch { dao.insertReconciliations(toPersist) }
+              }
+            }
+            map
+          }
+        }
+        service.startRealtimeStaffSyncForManager { remoteStaff ->
+          repoScope.launch {
+            mergeRemoteStaffAccounts(remoteStaff)
+          }
+        }
+        service.setOnAuthConnectedListener {
+          repoScope.launch {
+            onGoogleCloudConnected()
           }
         }
         service.attemptAutoSignIn(context)
@@ -597,7 +766,12 @@ class CafeRepository {
   ) {
     firebaseSync?.signInWithGoogle(
       context = context,
-      onSuccess = { _, _ -> onSuccess() },
+      onSuccess = { _, _ ->
+        coroutineScope.launch {
+          onGoogleCloudConnected()
+        }
+        onSuccess()
+      },
       onError = onError,
       coroutineScope = coroutineScope
     ) ?: onError("Firebase is initializing...")
@@ -605,6 +779,280 @@ class CafeRepository {
 
   fun attachFirebaseSyncServiceForTesting(service: FirebaseSyncService) {
     firebaseSync = service
+  }
+
+  private fun approvalSyncPrefs() =
+    appContext?.getSharedPreferences("gahwa_pending_approval_sync", Context.MODE_PRIVATE)
+
+  private fun savePendingApprovalSync(userId: String, email: String, staffUid: String, status: String) {
+    val prefs = approvalSyncPrefs() ?: return
+    val normalizedEmail = email.trim().lowercase()
+    prefs.edit()
+      .putString("status_$userId", status)
+      .putString("staff_uid_$userId", staffUid)
+      .putString("email_$userId", normalizedEmail)
+      .apply()
+    if (normalizedEmail.isNotBlank()) {
+      prefs.edit().putString("email_status_$normalizedEmail", status).apply()
+    }
+  }
+
+  private fun getPendingApprovalOverride(userId: String, email: String): String? {
+    val prefs = approvalSyncPrefs() ?: return null
+    val byId = prefs.getString("status_$userId", null)
+    if (!byId.isNullOrBlank()) return byId
+    val normalizedEmail = email.trim().lowercase()
+    if (normalizedEmail.isNotBlank()) {
+      val byEmail = prefs.getString("email_status_$normalizedEmail", null)
+      if (!byEmail.isNullOrBlank()) return byEmail
+    }
+    return null
+  }
+
+  private fun clearPendingApprovalSync(userId: String, email: String) {
+    val prefs = approvalSyncPrefs() ?: return
+    val normalizedEmail = email.trim().lowercase()
+    val editor = prefs.edit()
+      .remove("status_$userId")
+      .remove("staff_uid_$userId")
+      .remove("email_$userId")
+    if (normalizedEmail.isNotBlank()) {
+      editor.remove("email_status_$normalizedEmail")
+    }
+    editor.apply()
+  }
+
+  private suspend fun switchActiveCafeIfNeeded(newCafeId: String, newCafeName: String) {
+    val cleanId = normalizeCafeCode(newCafeId)
+    if (cleanId.isBlank()) return
+    val currentId = normalizeCafeCode(_activeCafeId.value)
+    if (currentId.isNotBlank() && !currentId.equals(cleanId, ignoreCase = true)) {
+      orderDao?.clearAllOrders()
+      userDao?.clearAllUsers()
+      servewareDao?.clearAll()
+      shiftReconciliationDao?.clearAll()
+      _orders.value = emptyList()
+      _bankDeposits.value = emptyList()
+      _shiftReconciliations.value = emptyMap()
+      _servewareRecords.value = emptyList()
+      _waiters.value = emptyList()
+      _cashiers.value = emptyList()
+      _selectedCashier.value = null
+      _users.value = emptyList()
+      _registeredAccounts.value = emptyList()
+      _passwordResetRequests.value = emptySet()
+      approvalSyncPrefs()?.edit()?.clear()?.apply()
+      cloudManagerLockKnown = false
+      _hasRegisteredManager.value = false
+    }
+    _activeCafeId.value = cleanId
+    val cleanName = newCafeName.trim()
+    if (cleanName.isNotBlank()) {
+      _activeCafeName.value = cleanName
+    }
+    firebaseSync?.setActiveCafeContext(cleanId, _activeCafeName.value)
+  }
+
+  private suspend fun ensureApprovedManagerProfileSynced(sync: FirebaseSyncService): Boolean {
+    val uid = sync.currentFirebaseUid() ?: return false
+    val currentEntities = getCurrentEntities()
+    val authEmail = sync.currentFirebaseEmail()?.trim().orEmpty()
+    val localManager = currentEntities.firstOrNull {
+      isManagerRole(it.role) && (authEmail.isBlank() || it.email.equals(authEmail, ignoreCase = true))
+    } ?: return false
+    val resolvedCafeId = normalizeCafeCode(localManager.cafeId.ifBlank { _activeCafeId.value })
+      .ifBlank { generateCafeCode() }
+    val resolvedCafeName = localManager.cafeName.ifBlank { _activeCafeName.value }
+      .ifBlank { "${localManager.fullName} Cafe" }
+    if (resolvedCafeId != _activeCafeId.value || (resolvedCafeName.isNotBlank() && resolvedCafeName != _activeCafeName.value)) {
+      _activeCafeId.value = resolvedCafeId
+      _activeCafeName.value = resolvedCafeName
+      sync.setActiveCafeContext(resolvedCafeId, resolvedCafeName)
+    }
+    if ((localManager.staffUid != uid || localManager.cafeId != resolvedCafeId || localManager.cafeName != resolvedCafeName) && userDao != null) {
+      userDao?.updateUser(
+        localManager.copy(
+          staffUid = uid,
+          cafeId = resolvedCafeId,
+          cafeName = resolvedCafeName
+        )
+      )
+      refreshUsersList()
+    }
+    val res = sync.ensureApprovedManagerProfileInFirestore(
+      accountId = localManager.id,
+      fullName = localManager.fullName,
+      email = localManager.email,
+      phone = localManager.phone,
+      role = localManager.role,
+      cafeId = resolvedCafeId,
+      cafeName = resolvedCafeName
+    )
+    return res.isSuccess
+  }
+
+  suspend fun flushPendingApprovalSyncs() {
+    val sync = firebaseSync ?: return
+    if (sync.currentFirebaseUid() == null) return
+    val prefs = approvalSyncPrefs() ?: return
+    val keys = prefs.all.keys.filter { it.startsWith("status_") }
+    if (keys.isEmpty()) return
+
+    ensureApprovedManagerProfileSynced(sync)
+    val entities = getCurrentEntities()
+    for (key in keys) {
+      val userId = key.removePrefix("status_")
+      val status = prefs.getString(key, null) ?: continue
+      val storedEmail = prefs.getString("email_$userId", "").orEmpty()
+      val storedStaffUid = prefs.getString("staff_uid_$userId", "").orEmpty()
+      val entity = entities.find { it.id == userId || (storedEmail.isNotBlank() && it.email.equals(storedEmail, ignoreCase = true)) }
+      val targetId = entity?.id ?: userId
+      val targetStaffUid = entity?.staffUid?.ifBlank { storedStaffUid } ?: storedStaffUid
+      val targetEmail = entity?.email ?: storedEmail
+
+      val res = sync.updateApprovalStatusInFirestore(
+        accountId = targetId,
+        staffUid = targetStaffUid,
+        approvalStatus = status
+      )
+      if (res.isSuccess) {
+        clearPendingApprovalSync(userId, targetEmail)
+        if (targetId != userId) {
+          clearPendingApprovalSync(targetId, targetEmail)
+        }
+      }
+    }
+  }
+
+  suspend fun onGoogleCloudConnected() {
+    val sync = firebaseSync ?: return
+    if (sync.currentFirebaseUid() == null) return
+    if (_activeCafeId.value.isNotBlank()) {
+      sync.setActiveCafeContext(_activeCafeId.value, _activeCafeName.value)
+    }
+    val isMgrSynced = ensureApprovedManagerProfileSynced(sync)
+    if (isMgrSynced) {
+      flushPendingApprovalSyncs()
+      sync.attachStaffListenerIfApprovedManager()
+    }
+    sync.refreshCloudListenersForCurrentRole()
+    syncPendingOrdersToCloud()
+  }
+
+  private suspend fun upsertRemoteAccountToLocal(remote: RemoteStaffAccount): UserEntity {
+    val currentEntities = getCurrentEntities()
+    val existing = currentEntities.find {
+      it.id == remote.id || it.email.equals(remote.email, ignoreCase = true)
+    }
+    val pendingOverride = existing?.let { getPendingApprovalOverride(it.id, it.email) }
+      ?: getPendingApprovalOverride(remote.id, remote.email)
+    val effectiveStatus = pendingOverride ?: remote.approvalStatus
+    val resolvedPin = existing?.pin?.ifBlank { null }
+      ?: "G_AUTH_${remote.staffUid.take(6).ifBlank { remote.id.take(6) }}"
+    val resolvedCafeId = normalizeCafeCode(remote.cafeId).ifBlank { existing?.cafeId ?: _activeCafeId.value }
+    val resolvedCafeName = remote.cafeName.ifBlank { existing?.cafeName ?: _activeCafeName.value }
+
+    val entity = UserEntity(
+      id = remote.id,
+      fullName = remote.fullName.ifBlank { existing?.fullName ?: remote.email.substringBefore("@") },
+      email = remote.email,
+      role = remote.role.ifBlank { existing?.role ?: "Waitstaff / አስተናጋጅ" },
+      pin = resolvedPin,
+      phone = remote.phone.ifBlank { existing?.phone ?: "" },
+      approvalStatus = effectiveStatus,
+      staffUid = remote.staffUid.ifBlank { existing?.staffUid ?: "" },
+      cafeId = resolvedCafeId,
+      cafeName = resolvedCafeName,
+      createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+      lastLoginAt = existing?.lastLoginAt ?: System.currentTimeMillis()
+    )
+
+    if (userDao != null) {
+      if (existing != null && existing.id != entity.id) {
+        userDao?.deleteUser(existing.id)
+      }
+      userDao?.insertUser(entity)
+      refreshUsersList()
+    } else {
+      val updated = currentEntities
+        .filterNot { it.id == entity.id || it.email.equals(entity.email, ignoreCase = true) } + entity
+      syncAccountStateFromEntities(updated)
+    }
+    return entity
+  }
+
+  suspend fun mergeRemoteStaffAccounts(remoteAccounts: List<RemoteStaffAccount>) {
+    if (remoteAccounts.isEmpty()) return
+    val activeCafe = normalizeCafeCode(_activeCafeId.value)
+    val filteredRemote = if (activeCafe.isNotBlank()) {
+      remoteAccounts.filter { it.cafeId.isBlank() || normalizeCafeCode(it.cafeId).equals(activeCafe, ignoreCase = true) }
+    } else {
+      remoteAccounts
+    }
+    if (filteredRemote.isEmpty()) return
+
+    val currentEntities = getCurrentEntities()
+    val byEmail = currentEntities.associateBy { it.email.trim().lowercase() }.toMutableMap()
+    val byId = currentEntities.associateBy { it.id }.toMutableMap()
+    var changed = false
+
+    for (remote in filteredRemote) {
+      val cleanEmail = remote.email.trim()
+      if (cleanEmail.isBlank()) continue
+      val existing = byId[remote.id] ?: byEmail[cleanEmail.lowercase()]
+      val pendingOverride = existing?.let { getPendingApprovalOverride(it.id, it.email) }
+        ?: getPendingApprovalOverride(remote.id, cleanEmail)
+      val effectiveStatus = pendingOverride ?: remote.approvalStatus
+      val resolvedCafeId = normalizeCafeCode(remote.cafeId).ifBlank { existing?.cafeId ?: activeCafe }
+      val resolvedCafeName = remote.cafeName.ifBlank { existing?.cafeName ?: _activeCafeName.value }
+
+      val merged = if (existing != null) {
+        existing.copy(
+          id = remote.id,
+          fullName = remote.fullName.ifBlank { existing.fullName },
+          email = cleanEmail,
+          phone = remote.phone.ifBlank { existing.phone },
+          role = remote.role.ifBlank { existing.role },
+          approvalStatus = effectiveStatus,
+          staffUid = remote.staffUid.ifBlank { existing.staffUid },
+          cafeId = resolvedCafeId.ifBlank { existing.cafeId },
+          cafeName = resolvedCafeName.ifBlank { existing.cafeName }
+        )
+      } else {
+        UserEntity(
+          id = remote.id,
+          fullName = remote.fullName.ifBlank { cleanEmail.substringBefore("@") },
+          email = cleanEmail,
+          role = remote.role.ifBlank { "Waitstaff / አስተናጋጅ" },
+          pin = "G_AUTH_${remote.staffUid.take(6).ifBlank { remote.id.take(6) }}",
+          phone = remote.phone,
+          approvalStatus = effectiveStatus,
+          staffUid = remote.staffUid,
+          cafeId = resolvedCafeId,
+          cafeName = resolvedCafeName
+        )
+      }
+
+      if (existing != merged) {
+        changed = true
+        if (userDao != null) {
+          if (existing != null && existing.id != merged.id) {
+            userDao?.deleteUser(existing.id)
+          }
+          userDao?.insertUser(merged)
+        }
+        byId[merged.id] = merged
+        byEmail[cleanEmail.lowercase()] = merged
+      }
+    }
+
+    if (changed) {
+      if (userDao != null) {
+        refreshUsersList()
+      } else {
+        syncAccountStateFromEntities(byEmail.values.toList())
+      }
+    }
   }
 
   class PendingApprovalException(message: String = MSG_WAITING_FOR_ADMIN_APPROVAL) : IllegalStateException(message)
@@ -624,26 +1072,82 @@ class CafeRepository {
       context = context,
       onSuccess = { googleEmail, _ ->
         coroutineScope.launch {
+          val uid = sync.currentFirebaseUid().orEmpty()
+          val remoteAccount = sync.fetchAccountForCurrentGoogleUser(googleEmail)
+          if (remoteAccount != null && remoteAccount.cafeId.isNotBlank()) {
+            switchActiveCafeIfNeeded(remoteAccount.cafeId, remoteAccount.cafeName)
+          }
           val currentEntities = getCurrentEntities()
-          val matched = currentEntities.find { it.email.equals(googleEmail, ignoreCase = true) }
+          var matched = currentEntities.find {
+            it.email.equals(googleEmail, ignoreCase = true) ||
+              (uid.isNotBlank() && it.staffUid == uid)
+          }
+          if (remoteAccount != null) {
+            if (uid.isNotBlank() && remoteAccount.staffUid != uid) {
+              sync.linkStaffUidOnGoogleSignIn(remoteAccount.id, remoteAccount)
+            }
+            matched = upsertRemoteAccountToLocal(
+              if (uid.isNotBlank() && remoteAccount.staffUid.isBlank()) {
+                remoteAccount.copy(staffUid = uid)
+              } else {
+                remoteAccount
+              }
+            )
+          } else if (matched != null) {
+            if (matched.cafeId.isNotBlank()) {
+              switchActiveCafeIfNeeded(matched.cafeId, matched.cafeName)
+            }
+            if (uid.isNotBlank() && matched.staffUid != uid) {
+              sync.linkStaffUidOnGoogleSignIn(
+                accountId = matched.id,
+                account = RemoteStaffAccount(
+                  id = matched.id,
+                  staffUid = matched.staffUid,
+                  fullName = matched.fullName,
+                  email = matched.email,
+                  phone = matched.phone,
+                  role = matched.role,
+                  isManager = isManagerRole(matched.role),
+                  approvalStatus = matched.approvalStatus,
+                  cafeId = matched.cafeId,
+                  cafeName = matched.cafeName
+                )
+              )
+            }
+          }
           if (matched == null) {
             sync.signOut(context, onComplete = {}, coroutineScope = coroutineScope)
-            onError("ያልተመዘገበ አካውንት ($googleEmail)! የተመዘገቡ ሰራተኞች እና ስራ አስኪያጅ ብቻ መግባት ይችላሉ። (Access denied: Unregistered Google account. Please sign up first.)")
+            onError("ያልተመዘገበ አካውንት ($googleEmail)! በስራ አስኪያጅዎ ቀድመው እንዲታከሉ ወይም የካፌ መለያ ኮድ ተጠቅመው ይመዝገቡ። (Account not registered yet. Ask your Manager to add your Google email or Sign Up with your Cafe Join Code.)")
             return@launch
           }
-          val uid = sync.currentFirebaseUid().orEmpty()
+
+          if (uid.isNotBlank() && matched.staffUid != uid) {
+            val updatedStaffUid = matched.copy(staffUid = uid)
+            if (userDao != null) {
+              userDao?.updateUser(updatedStaffUid)
+              refreshUsersList()
+            } else {
+              val latest = getCurrentEntities()
+              syncAccountStateFromEntities(latest.map { if (it.id == matched.id) updatedStaffUid else it })
+            }
+            matched = updatedStaffUid
+          }
+
           val remoteStatus = sync.fetchApprovalStatusFromFirestore(
             accountId = matched.id,
             staffUid = matched.staffUid.ifBlank { uid }
           )
-          val effectiveStatus = remoteStatus ?: matched.approvalStatus
+          val localPendingOverride = getPendingApprovalOverride(matched.id, matched.email)
+          val effectiveStatus = localPendingOverride ?: remoteStatus ?: matched.approvalStatus
+
           if (effectiveStatus != matched.approvalStatus) {
             if (userDao != null) {
               userDao?.updateApprovalStatus(matched.id, effectiveStatus)
               refreshUsersList()
             } else {
+              val latest = getCurrentEntities()
               syncAccountStateFromEntities(
-                currentEntities.map { if (it.id == matched.id) it.copy(approvalStatus = effectiveStatus) else it }
+                latest.map { if (it.id == matched.id) it.copy(approvalStatus = effectiveStatus) else it }
               )
             }
           }
@@ -653,15 +1157,21 @@ class CafeRepository {
             onError(MSG_WAITING_FOR_ADMIN_APPROVAL)
             return@launch
           }
+          if (matched.cafeId.isNotBlank()) {
+            switchActiveCafeIfNeeded(matched.cafeId, matched.cafeName)
+          }
           userDao?.updateLastLogin(matched.id, System.currentTimeMillis())
           refreshUsersList()
+          onGoogleCloudConnected()
           val profile = UserProfile(
             fullName = matched.fullName,
             email = matched.email,
             phone = matched.phone,
             role = matched.role,
             isLoggedIn = true,
-            approvalStatus = effectiveStatus
+            approvalStatus = effectiveStatus,
+            cafeId = matched.cafeId,
+            cafeName = matched.cafeName
           )
           onSuccess(profile)
         }
@@ -677,6 +1187,8 @@ class CafeRepository {
     role: String,
     pin: String,
     waiterSection: String = "ውስጥ",
+    cafeName: String = "",
+    cafeCode: String = "",
     onSuccess: (UserProfile) -> Unit,
     onError: (String) -> Unit,
     coroutineScope: CoroutineScope
@@ -684,18 +1196,27 @@ class CafeRepository {
     val cleanRole = role.trim().ifBlank { "Waitstaff / አስተናጋጅ" }
     val cleanPhone = phone.trim()
     val cleanPin = pin.trim()
+    val cleanCafeName = cafeName.trim()
+    val normCafeCode = normalizeCafeCode(cafeCode)
+    val isManager = isManagerRole(cleanRole)
+
     if (!isLikelyPhoneNumber(cleanPhone)) {
-      onError("እባክዎ ትክክለኛ ስልክ ቁጥር ያስገቡ (Valid phone number is required alongside email to register)")
+      onError("እባክዎ ትክክለኛ ስልክ ቁጥር ያስገቡ (Valid phone number is required alongside Google account to register)")
       return
     }
     if (cleanPin.length < 4) {
       onError("እባክዎ ቢያንስ 4 ቁምፊ የይለፍ ቃል (Password / PIN) ያስገቡ (Password / PIN must be at least 4 characters)")
       return
     }
-    if (isManagerRole(cleanRole) && _hasRegisteredManager.value) {
-      onError("አንድ ስራ አስኪያጅ ብቻ መመዝገብ ይችላል። (Only one Manager is allowed to register.)")
+    if (isManager && cleanCafeName.isBlank()) {
+      onError("እባክዎ የካፌዎን ስም ያስገቡ (Please enter your Cafe / Business Name to create a workspace)")
       return
     }
+    if (!isManager && !isValidCafeCode(normCafeCode)) {
+      onError("እባክዎ ከስራ አስኪያጅዎ የተሰጠውን ትክክለኛ የካፌ መለያ ኮድ (ምሳሌ፦ GHW-7K2M9) ያስገቡ (Enter your Cafe Join Code, or tap Sign in with Google if your Manager already added you)")
+      return
+    }
+
     val sync = firebaseSync
     if (sync == null) {
       onError("Firebase is initializing...")
@@ -705,20 +1226,100 @@ class CafeRepository {
       context = context,
       onSuccess = { googleEmail, displayName ->
         coroutineScope.launch {
+          val uid = sync.currentFirebaseUid().orEmpty()
+          // 1. Check if this Google account already exists (including Manager pre-added staff!)
+          val existingRemote = sync.fetchAccountForCurrentGoogleUser(googleEmail)
+          if (existingRemote != null) {
+            if (existingRemote.cafeId.isNotBlank()) {
+              switchActiveCafeIfNeeded(existingRemote.cafeId, existingRemote.cafeName)
+            }
+            if (uid.isNotBlank() && existingRemote.staffUid != uid) {
+              sync.linkStaffUidOnGoogleSignIn(existingRemote.id, existingRemote)
+            }
+            val restored = upsertRemoteAccountToLocal(
+              if (uid.isNotBlank() && existingRemote.staffUid.isBlank()) {
+                existingRemote.copy(staffUid = uid)
+              } else {
+                existingRemote
+              }
+            )
+            val profile = UserProfile(
+              fullName = restored.fullName,
+              email = restored.email,
+              phone = restored.phone,
+              role = restored.role,
+              isLoggedIn = restored.approvalStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true),
+              approvalStatus = restored.approvalStatus,
+              cafeId = restored.cafeId,
+              cafeName = restored.cafeName
+            )
+            if (!profile.approvalStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
+              clearUserSession(context)
+              sync.signOut(context, onComplete = {}, coroutineScope = coroutineScope)
+            } else {
+              onGoogleCloudConnected()
+            }
+            onSuccess(profile)
+            return@launch
+          }
+
           val resolvedName = displayName.ifBlank { googleEmail.substringBefore("@") }
+
+          // 2. New Manager -> Create an isolated Cafe Workspace with unique GHW-XXXXX code
+          if (isManager) {
+            var candidateCode = generateCafeCode()
+            var attempts = 0
+            while (attempts < 5 && sync.lookupCafeByCode(candidateCode) != null) {
+              candidateCode = generateCafeCode()
+              attempts++
+            }
+            switchActiveCafeIfNeeded(candidateCode, cleanCafeName)
+            val regResult = registerUser(
+              fullName = resolvedName,
+              email = googleEmail,
+              role = cleanRole,
+              pin = cleanPin,
+              phone = cleanPhone,
+              waiterSection = waiterSection,
+              cafeId = candidateCode,
+              cafeName = cleanCafeName,
+              createNewCafe = true
+            )
+            regResult.onSuccess { profile ->
+              onGoogleCloudConnected()
+              onSuccess(profile)
+            }.onFailure { ex ->
+              sync.signOut(context, onComplete = {}, coroutineScope = coroutineScope)
+              onError(ex.localizedMessage ?: "Cafe workspace registration failed")
+            }
+            return@launch
+          }
+
+          // 3. New Staff self-sign-up -> Verify Cafe Join Code belongs to a registered cafe
+          val workspace = sync.lookupCafeByCode(normCafeCode)
+          if (workspace == null) {
+            sync.signOut(context, onComplete = {}, coroutineScope = coroutineScope)
+            onError("በዚህ ኮድ ($normCafeCode) የተመዘገበ ካፌ አልተገኘም። ስራ አስኪያጅዎን ትክክለኛውን ኮድ ይጠይቁ ወይም በቀጥታ እንዲያስገቡዎት ይንገሯቸው። (No cafe found for Join Code $normCafeCode.)")
+            return@launch
+          }
+
+          switchActiveCafeIfNeeded(workspace.cafeId, workspace.cafeName)
           val regResult = registerUser(
             fullName = resolvedName,
             email = googleEmail,
             role = cleanRole,
             pin = cleanPin,
             phone = cleanPhone,
-            waiterSection = waiterSection
+            waiterSection = waiterSection,
+            cafeId = workspace.cafeId,
+            cafeName = workspace.cafeName
           )
           regResult.onSuccess { profile ->
             if (!profile.approvalStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
-              // New non-manager registrations default to 'pending' — sign out until Manager approves
               clearUserSession(context)
               sync.signOut(context, onComplete = {}, coroutineScope = coroutineScope)
+            } else {
+              onGoogleCloudConnected()
             }
             onSuccess(profile)
           }.onFailure { ex ->
@@ -741,23 +1342,37 @@ class CafeRepository {
   }
 
   fun syncPendingOrdersToCloud() {
-    _orders.value.forEach { order ->
-      firebaseSync?.syncOrder(order)
+    val sync = firebaseSync ?: return
+    if (sync.currentFirebaseUid() == null) return
+    _orders.value
+      .filter { it.syncPending || !it.isSyncedToCloud }
+      .forEach { order ->
+        sync.syncOrder(order)
+      }
+    _bankDeposits.value.forEach { deposit ->
+      sync.syncBankDeposit(deposit)
     }
   }
 
   fun syncAllToCloud() {
+    val sync = firebaseSync ?: return
+    if (sync.currentFirebaseUid() == null) return
     _orders.value.forEach { order ->
-      firebaseSync?.syncOrder(order)
+      sync.syncOrder(order)
+    }
+    _bankDeposits.value.forEach { deposit ->
+      sync.syncBankDeposit(deposit)
     }
   }
 
   fun updateOrderStatus(orderId: String, newStatus: OrderStatus) {
+    var syncedUpdate: CafeOrder? = null
     _orders.update { list ->
       list.map { order ->
         if (order.id == orderId) {
           val previousStatus = order.status
-          val updated = order.copy(status = newStatus)
+          val updated = order.copy(status = newStatus, syncPending = true)
+          syncedUpdate = updated
           orderDao?.let { dao ->
             repoScope.launch {
               dao.updateOrderStatus(orderId, newStatus.name)
@@ -777,6 +1392,7 @@ class CafeRepository {
         }
       }
     }
+    syncedUpdate?.let { firebaseSync?.syncOrder(it) }
   }
 
   private fun incrementWaiterStats(waiterName: String, orderTotal: Double) {
@@ -826,6 +1442,12 @@ class CafeRepository {
           dao.deleteOrderById(orderId)
         }
       }
+      firebaseSync?.deleteOrderFromFirestore(orderId)
+      _servewareRecords.update { list -> list.filterNot { it.orderId == orderId } }
+      servewareDao?.let { swDao ->
+        repoScope.launch { swDao.deleteByOrderId(orderId) }
+      }
+      firebaseSync?.deleteServewareRecordFromFirestore("sw_$orderId")
       val remainingOnTable = _orders.value.any {
         it.tableNumber == order.tableNumber && it.tableLocation == order.tableLocation && it.status != OrderStatus.SERVED
       }
@@ -837,13 +1459,14 @@ class CafeRepository {
   }
 
   fun restoreOrder(order: CafeOrder) {
+    val orderToRestore = order.copy(isSyncedToCloud = false, syncPending = true)
     _orders.update { list ->
-      if (list.any { it.id == order.id }) list else (list + order).sortedByDescending { it.timestamp }
+      if (list.any { it.id == orderToRestore.id }) list else (list + orderToRestore).sortedByDescending { it.timestamp }
     }
     // Re-deduct stock for restored order
     _menuItems.update { list ->
       list.map { item ->
-        val orderedItem = order.items.firstOrNull { it.menuItemId == item.id }
+        val orderedItem = orderToRestore.items.firstOrNull { it.menuItemId == item.id }
         if (orderedItem != null && item.trackStock) {
           val remaining = (item.stockQuantity - orderedItem.quantity).coerceAtLeast(0)
           item.copy(
@@ -857,17 +1480,19 @@ class CafeRepository {
     }
     orderDao?.let { dao ->
       repoScope.launch {
-        dao.insertOrder(OrderEntity.fromDomainModel(order, isSynced = false, syncPending = true))
+        dao.insertOrder(OrderEntity.fromDomainModel(orderToRestore, isSynced = false, syncPending = true))
       }
     }
-    if (!order.isTakeaway && order.status != OrderStatus.SERVED) {
+    firebaseSync?.syncOrder(orderToRestore)
+    ensureServewareRecordForOrder(orderToRestore, syncToCloud = true)
+    if (!orderToRestore.isTakeaway && orderToRestore.status != OrderStatus.SERVED) {
       _tables.update { tableList ->
         tableList.map { table ->
-          if (table.number == order.tableNumber && table.room == order.tableLocation) {
+          if (table.number == orderToRestore.tableNumber && table.room == orderToRestore.tableLocation) {
             val updatedTable = table.copy(
               isOccupied = true,
-              assignedWaiter = order.waiterName,
-              activeOrderId = order.id
+              assignedWaiter = orderToRestore.waiterName,
+              activeOrderId = orderToRestore.id
             )
             updatedTable
           } else {
@@ -884,7 +1509,8 @@ class CafeRepository {
     waiterName: String,
     items: List<OrderItem>,
     isTakeaway: Boolean = false,
-    takeawayFee: Double? = null
+    takeawayFee: Double? = null,
+    expectedServewareOverride: ServewareBundle? = null
   ): OrderPlacementResult {
     val db = cafeDatabase
     val invDao = inventoryDao
@@ -1054,6 +1680,12 @@ class CafeRepository {
           )
         }
         refreshActiveLowStockAlerts()
+        firebaseSync?.syncOrder(order)
+        ensureServewareRecordForOrder(
+          order = order,
+          syncToCloud = true,
+          expectedOverride = expectedServewareOverride
+        )
       }
 
       return transactionResult
@@ -1073,11 +1705,18 @@ class CafeRepository {
         timestamp = orderTime,
         isTakeaway = isTakeaway,
         takeawayFee = effectiveTakeawayFee,
+        syncPending = true,
         totalSalePrice = totalSalePrice,
         cogs = calculatedCogs,
         netProfit = netProfit
       )
       _orders.update { listOf(order) + it }
+      firebaseSync?.syncOrder(order)
+      ensureServewareRecordForOrder(
+        order = order,
+        syncToCloud = true,
+        expectedOverride = expectedServewareOverride
+      )
       return OrderPlacementResult.Success(order, emptyList())
     }
   }
@@ -1088,7 +1727,8 @@ class CafeRepository {
     waiterName: String,
     items: List<OrderItem>,
     isTakeaway: Boolean = false,
-    takeawayFee: Double? = null
+    takeawayFee: Double? = null,
+    expectedServewareOverride: ServewareBundle? = null
   ): CafeOrder {
     var createdOrder: CafeOrder? = null
     kotlinx.coroutines.runBlocking {
@@ -1098,7 +1738,8 @@ class CafeRepository {
         waiterName = waiterName,
         items = items,
         isTakeaway = isTakeaway,
-        takeawayFee = takeawayFee
+        takeawayFee = takeawayFee,
+        expectedServewareOverride = expectedServewareOverride
       )
       if (res is OrderPlacementResult.Success) {
         createdOrder = res.order
@@ -1258,6 +1899,7 @@ class CafeRepository {
     changeGiven: Double? = null,
     transactionRef: String? = null
   ) {
+    var syncedUpdate: CafeOrder? = null
     _orders.update { list ->
       list.map { order ->
         if (order.id == orderId) {
@@ -1266,8 +1908,10 @@ class CafeRepository {
             amountTendered = amountTendered ?: order.amountTendered,
             changeGiven = changeGiven ?: order.changeGiven,
             transactionRef = transactionRef ?: order.transactionRef,
-            bankTransferRef = if (method != PaymentMethod.CASH) (transactionRef ?: order.bankTransferRef) else order.bankTransferRef
+            bankTransferRef = if (method != PaymentMethod.CASH) (transactionRef ?: order.bankTransferRef) else order.bankTransferRef,
+            syncPending = true
           )
+          syncedUpdate = updated
           orderDao?.let { dao ->
             repoScope.launch {
               dao.insertOrder(OrderEntity.fromDomainModel(updated, isSynced = false, syncPending = true))
@@ -1279,6 +1923,7 @@ class CafeRepository {
         }
       }
     }
+    syncedUpdate?.let { firebaseSync?.syncOrder(it) }
   }
 
   fun verifyPaymentByCashier(
@@ -1292,6 +1937,7 @@ class CafeRepository {
   ) {
     val now = System.currentTimeMillis()
     var orderToCredit: CafeOrder? = null
+    var syncedUpdate: CafeOrder? = null
     _orders.update { list ->
       list.map { order ->
         if (order.id == orderId) {
@@ -1308,8 +1954,10 @@ class CafeRepository {
             transactionRef = bankRef ?: order.transactionRef,
             cashierNote = note,
             amountTendered = amountTendered ?: (if (method == PaymentMethod.CASH) order.total else order.amountTendered),
-            changeGiven = changeGiven ?: 0.0
+            changeGiven = changeGiven ?: 0.0,
+            syncPending = true
           )
+          syncedUpdate = updated
           if (!wasAlreadyVerified) {
             orderToCredit = updated
           }
@@ -1324,6 +1972,7 @@ class CafeRepository {
         }
       }
     }
+    syncedUpdate?.let { firebaseSync?.syncOrder(it) }
     // Update waiter stats and daily report after cashier verification
     orderToCredit?.let { ord ->
       incrementWaiterStats(ord.waiterName, ord.total)
@@ -1340,6 +1989,7 @@ class CafeRepository {
   ) {
     val now = System.currentTimeMillis()
     var orderToCredit: CafeOrder? = null
+    var syncedUpdate: CafeOrder? = null
     _orders.update { list ->
       list.map { order ->
         if (order.id == orderId) {
@@ -1349,8 +1999,10 @@ class CafeRepository {
             cashierVerifiedBy = cashierName,
             cashierVerifiedAt = now,
             cashierNote = note ?: order.cashierNote,
-            status = if (order.status == OrderStatus.READY || order.status == OrderStatus.SERVED) order.status else OrderStatus.PREPARING
+            status = if (order.status == OrderStatus.READY || order.status == OrderStatus.SERVED) order.status else OrderStatus.PREPARING,
+            syncPending = true
           )
+          syncedUpdate = updated
           if (!wasAlreadyVerified) {
             orderToCredit = updated
           }
@@ -1365,6 +2017,7 @@ class CafeRepository {
         }
       }
     }
+    syncedUpdate?.let { firebaseSync?.syncOrder(it) }
     orderToCredit?.let { ord ->
       incrementWaiterStats(ord.waiterName, ord.total)
     }
@@ -1378,13 +2031,16 @@ class CafeRepository {
   fun markOrderPaidAndClearTable(orderId: String, waiterName: String): Boolean {
     val order = _orders.value.find { it.id == orderId } ?: return false
     val now = System.currentTimeMillis()
+    var syncedUpdate: CafeOrder? = null
     _orders.update { list ->
       list.map { ord ->
         if (ord.id == orderId) {
           val updated = ord.copy(
             paymentStatus = PaymentStatus.PAID,
-            paidAt = now
+            paidAt = now,
+            syncPending = true
           )
+          syncedUpdate = updated
           orderDao?.let { dao ->
             repoScope.launch {
               dao.insertOrder(OrderEntity.fromDomainModel(updated, isSynced = false, syncPending = true))
@@ -1396,6 +2052,7 @@ class CafeRepository {
         }
       }
     }
+    syncedUpdate?.let { firebaseSync?.syncOrder(it) }
     // Clear the table so it becomes immediately available for other guests
     clearTable(order.tableNumber, order.tableLocation)
     return true
@@ -1410,6 +2067,7 @@ class CafeRepository {
   ) {
     val now = System.currentTimeMillis()
     var orderToCredit: CafeOrder? = null
+    var syncedUpdate: CafeOrder? = null
     _orders.update { list ->
       list.map { order ->
         if (order.id == orderId) {
@@ -1424,8 +2082,10 @@ class CafeRepository {
             cashierVerified = true,
             cashierVerifiedBy = order.cashierVerifiedBy ?: "Cashier (ካሼር)",
             cashierVerifiedAt = order.cashierVerifiedAt ?: now,
-            cashierVerificationMethod = method
+            cashierVerificationMethod = method,
+            syncPending = true
           )
+          syncedUpdate = updated
           if (!wasAlreadyVerified) {
             orderToCredit = updated
           }
@@ -1444,6 +2104,7 @@ class CafeRepository {
         }
       }
     }
+    syncedUpdate?.let { firebaseSync?.syncOrder(it) }
     orderToCredit?.let { ord ->
       incrementWaiterStats(ord.waiterName, ord.total)
     }
@@ -1473,11 +2134,12 @@ class CafeRepository {
 
     val existing = _shiftReconciliations.value[waiterName]
     val counted = customCountedCash ?: existing?.countedCash ?: cashRev
+    val todayLabel = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(java.util.Date())
 
     return WaiterShiftReconciliation(
       waiterId = waiterName,
       waiterName = waiterName,
-      dateLabel = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(java.util.Date()),
+      dateLabel = todayLabel,
       totalOrders = waiterOrders.size,
       totalRevenue = totalRev,
       cashOrdersCount = cashOrders.size,
@@ -1493,7 +2155,14 @@ class CafeRepository {
       discrepancy = counted - cashRev,
       isSubmitted = existing?.isSubmitted ?: false,
       submittedTimestamp = existing?.submittedTimestamp,
-      note = existing?.note ?: ""
+      note = existing?.note ?: "",
+      id = existing?.id ?: buildReconciliationId(todayLabel, waiterName),
+      cashierVerified = existing?.cashierVerified ?: false,
+      cashierVerifiedBy = existing?.cashierVerifiedBy,
+      cashierVerifiedAt = existing?.cashierVerifiedAt,
+      collectedCashByCashier = existing?.collectedCashByCashier ?: 0.0,
+      verifiedDigitalAmount = existing?.verifiedDigitalAmount ?: 0.0,
+      cashierNote = existing?.cashierNote ?: ""
     )
   }
 
@@ -1505,6 +2174,315 @@ class CafeRepository {
     _shiftReconciliations.update { map ->
       map + (reconciliation.waiterName to updated)
     }
+    shiftReconciliationDao?.let { dao ->
+      repoScope.launch {
+        dao.insertReconciliation(ShiftReconciliationEntity.fromDomainModel(updated))
+      }
+    }
+    firebaseSync?.syncShiftReconciliation(updated)
+  }
+
+  fun verifyWaiterShiftByCashier(
+    waiterName: String,
+    cashierName: String,
+    collectedCash: Double,
+    verifiedDigitalAmount: Double,
+    note: String = ""
+  ) {
+    val currentRecon = calculateShiftReconciliation(waiterName)
+    val now = System.currentTimeMillis()
+    val updated = currentRecon.copy(
+      isSubmitted = true,
+      submittedTimestamp = currentRecon.submittedTimestamp ?: now,
+      cashierVerified = true,
+      cashierVerifiedBy = cashierName.ifBlank { "Cashier (ካሼር)" },
+      cashierVerifiedAt = now,
+      collectedCashByCashier = collectedCash.coerceAtLeast(0.0),
+      verifiedDigitalAmount = verifiedDigitalAmount.coerceAtLeast(0.0),
+      cashierNote = note.trim()
+    )
+    _shiftReconciliations.update { map ->
+      map + (waiterName to updated)
+    }
+    shiftReconciliationDao?.let { dao ->
+      repoScope.launch {
+        dao.insertReconciliation(ShiftReconciliationEntity.fromDomainModel(updated))
+      }
+    }
+    firebaseSync?.syncShiftReconciliation(updated)
+  }
+
+  fun getAllWaitersShiftReconciliations(): List<WaiterShiftReconciliation> {
+    val allWaiterNames = linkedSetOf<String>()
+    _waiters.value.forEach { if (it.name.isNotBlank()) allWaiterNames.add(it.name) }
+    _orders.value.forEach { if (it.waiterName.isNotBlank()) allWaiterNames.add(it.waiterName) }
+    _shiftReconciliations.value.keys.forEach { if (it.isNotBlank()) allWaiterNames.add(it) }
+    return allWaiterNames
+      .map { calculateShiftReconciliation(it) }
+      .sortedWith(compareBy<WaiterShiftReconciliation> { it.cashierVerified }.thenByDescending { it.isSubmitted }.thenByDescending { it.totalRevenue })
+  }
+
+  private fun ensureServewareRecordForOrder(
+    order: CafeOrder,
+    syncToCloud: Boolean = false,
+    expectedOverride: ServewareBundle? = null
+  ) {
+    val autoExpected = calculateExpectedServeware(order.items, _menuItems.value, order.isTakeaway)
+    val expected = expectedOverride ?: autoExpected
+    if (expected.isEmpty()) return
+    val recordId = "sw_${order.id}"
+    val existing = _servewareRecords.value.find { it.orderId == order.id || it.id == recordId }
+    if (existing != null) return
+
+    val baseSummary = order.items.joinToString(", ") { "${it.quantity}x ${it.name}" }
+    val dishNote = if (expectedOverride != null && autoExpected.dishes != expected.dishes && expected.dishes > 0) {
+      if (expected.dishes == 1) " • (በ1 ሳህን በጋራ)" else " • (በ${expected.dishes} ሳህን)"
+    } else {
+      ""
+    }
+    val foodSummary = (baseSummary + dishNote).take(480)
+    val record = ServewareControlRecord(
+      id = recordId,
+      orderId = order.id,
+      orderNumber = order.orderNumber,
+      tableNumber = order.tableNumber,
+      tableLocation = order.tableLocation,
+      waiterName = order.waiterName,
+      foodSummary = foodSummary,
+      expected = expected,
+      status = ServewareStatus.ISSUED,
+      createdAt = order.timestamp
+    )
+    _servewareRecords.update { current ->
+      if (current.any { it.orderId == order.id }) current else listOf(record) + current
+    }
+    servewareDao?.let { dao ->
+      repoScope.launch { dao.insertRecord(ServewareEntity.fromDomainModel(record)) }
+    }
+    if (syncToCloud) {
+      firebaseSync?.syncServewareRecord(record)
+    }
+  }
+
+  fun updateExpectedServeware(
+    recordId: String,
+    updatedExpected: ServewareBundle,
+    note: String = ""
+  ): ServewareControlRecord? {
+    if (updatedExpected.isEmpty()) return null
+    val cleanNote = note.trim()
+    var updatedRecord: ServewareControlRecord? = null
+    _servewareRecords.update { list ->
+      list.map { rec ->
+        if (rec.id == recordId) {
+          val summaryTag = when {
+            cleanNote.isNotBlank() -> " • የተስተካከለ: $cleanNote"
+            rec.expected.dishes != updatedExpected.dishes ->
+              if (updatedExpected.dishes == 1) " • (በ1 ሳህን በጋራ)" else " • (ሳህን: ${updatedExpected.dishes})"
+            else -> ""
+          }
+          val nextSummary = if (summaryTag.isNotBlank() && !rec.foodSummary.endsWith(summaryTag)) {
+            (rec.foodSummary + summaryTag).take(480)
+          } else {
+            rec.foodSummary
+          }
+          val next = rec.copy(
+            expected = updatedExpected,
+            foodSummary = nextSummary
+          )
+          updatedRecord = next
+          next
+        } else {
+          rec
+        }
+      }
+    }
+    updatedRecord?.let { rec ->
+      servewareDao?.let { dao ->
+        repoScope.launch { dao.insertRecord(ServewareEntity.fromDomainModel(rec)) }
+      }
+      firebaseSync?.syncServewareRecord(rec)
+    }
+    return updatedRecord
+  }
+
+  fun collectServewareByWaiter(
+    recordId: String,
+    collected: ServewareBundle,
+    note: String = "",
+    expectedOverride: ServewareBundle? = null
+  ) {
+    val now = System.currentTimeMillis()
+    var updatedRecord: ServewareControlRecord? = null
+    _servewareRecords.update { list ->
+      list.map { rec ->
+        if (rec.id == recordId) {
+          val resolvedExpected = expectedOverride?.takeIf { !it.isEmpty() } ?: rec.expected
+          val dishChangedNote = if (resolvedExpected.dishes != rec.expected.dishes && resolvedExpected.dishes > 0) {
+            if (resolvedExpected.dishes == 1) " • (በ1 ሳህን በጋራ)" else " • (በ${resolvedExpected.dishes} ሳህን)"
+          } else {
+            ""
+          }
+          val next = rec.copy(
+            expected = resolvedExpected,
+            foodSummary = if (dishChangedNote.isNotBlank()) (rec.foodSummary + dishChangedNote).take(480) else rec.foodSummary,
+            waiterCollected = collected,
+            status = ServewareStatus.WAITER_COLLECTED,
+            collectedByWaiterAt = now,
+            waiterNote = note.trim()
+          )
+          updatedRecord = next
+          next
+        } else {
+          rec
+        }
+      }
+    }
+    updatedRecord?.let { rec ->
+      servewareDao?.let { dao ->
+        repoScope.launch { dao.insertRecord(ServewareEntity.fromDomainModel(rec)) }
+      }
+      firebaseSync?.syncServewareRecord(rec)
+    }
+  }
+
+  fun verifyServewareByCashier(
+    recordId: String,
+    cashierName: String,
+    verifiedCounts: ServewareBundle,
+    note: String = "",
+    expectedOverride: ServewareBundle? = null
+  ) {
+    val now = System.currentTimeMillis()
+    var updatedRecord: ServewareControlRecord? = null
+    _servewareRecords.update { list ->
+      list.map { rec ->
+        if (rec.id == recordId) {
+          val resolvedExpected = expectedOverride?.takeIf { !it.isEmpty() } ?: rec.expected
+          val dishChangedNote = if (resolvedExpected.dishes != rec.expected.dishes && resolvedExpected.dishes > 0) {
+            if (resolvedExpected.dishes == 1) " • (በ1 ሳህን በጋራ)" else " • (በ${resolvedExpected.dishes} ሳህን)"
+          } else {
+            ""
+          }
+          val resolvedWaiterCollected = if (rec.waiterCollected.isEmpty() && rec.status == ServewareStatus.ISSUED) {
+            verifiedCounts
+          } else {
+            rec.waiterCollected
+          }
+          val next = rec.copy(
+            expected = resolvedExpected,
+            foodSummary = if (dishChangedNote.isNotBlank()) (rec.foodSummary + dishChangedNote).take(480) else rec.foodSummary,
+            waiterCollected = resolvedWaiterCollected,
+            collectedByWaiterAt = rec.collectedByWaiterAt ?: now,
+            cashierVerifiedCounts = verifiedCounts,
+            status = ServewareStatus.CASHIER_VERIFIED,
+            verifiedByCashierName = cashierName.ifBlank { "Cashier (ካሼር)" },
+            verifiedAt = now,
+            cashierNote = note.trim()
+          )
+          updatedRecord = next
+          next
+        } else {
+          rec
+        }
+      }
+    }
+    updatedRecord?.let { rec ->
+      servewareDao?.let { dao ->
+        repoScope.launch { dao.insertRecord(ServewareEntity.fromDomainModel(rec)) }
+      }
+      firebaseSync?.syncServewareRecord(rec)
+    }
+  }
+
+  fun addAdditionalServewareToRecord(
+    recordId: String,
+    additional: ServewareBundle,
+    note: String = ""
+  ): ServewareControlRecord? {
+    if (additional.isEmpty()) return null
+    val existing = _servewareRecords.value.find { it.id == recordId } ?: return null
+    val cleanNote = note.trim()
+
+    // If the original record is already closed/verified by cashier, create a supplemental extra record
+    // so closed verification history remains auditable.
+    if (existing.status == ServewareStatus.CASHIER_VERIFIED) {
+      val orderTag = if (existing.orderNumber > 0) "#${existing.orderNumber}" else "ጠረጴዛ ${existing.tableNumber}"
+      val reason = if (cleanNote.isNotBlank()) "ተጨማሪ ለ$orderTag: $cleanNote" else "ተጨማሪ ለ$orderTag"
+      return issueExtraServeware(
+        tableNumber = existing.tableNumber,
+        tableLocation = existing.tableLocation,
+        waiterName = existing.waiterName,
+        extra = additional,
+        reason = reason
+      )
+    }
+
+    val extraTag = " • +ተጨማሪ: ${additional.formatSummaryAm()}" +
+      if (cleanNote.isNotBlank()) " ($cleanNote)" else ""
+    var updatedRecord: ServewareControlRecord? = null
+    _servewareRecords.update { list ->
+      list.map { rec ->
+        if (rec.id == recordId) {
+          val next = rec.copy(
+            expected = rec.expected + additional,
+            foodSummary = (rec.foodSummary + extraTag).take(480)
+          )
+          updatedRecord = next
+          next
+        } else {
+          rec
+        }
+      }
+    }
+    updatedRecord?.let { rec ->
+      servewareDao?.let { dao ->
+        repoScope.launch { dao.insertRecord(ServewareEntity.fromDomainModel(rec)) }
+      }
+      firebaseSync?.syncServewareRecord(rec)
+    }
+    return updatedRecord
+  }
+
+  fun issueExtraServeware(
+    tableNumber: Int,
+    tableLocation: String,
+    waiterName: String,
+    extra: ServewareBundle,
+    reason: String = ""
+  ): ServewareControlRecord? {
+    if (extra.isEmpty()) return null
+    val now = System.currentTimeMillis()
+    val cleanReason = reason.trim()
+    val suffix = java.util.UUID.randomUUID().toString().take(6)
+    val summary = buildString {
+      append("ተጨማሪ ዕቃ (Extra): ")
+      append(extra.formatSummaryAm())
+      if (cleanReason.isNotBlank()) {
+        append(" • ")
+        append(cleanReason)
+      }
+    }.take(480)
+
+    val record = ServewareControlRecord(
+      id = "sw_extra_${now}_$suffix",
+      orderId = "extra_${now}_$suffix",
+      orderNumber = 0,
+      tableNumber = tableNumber.coerceAtLeast(0),
+      tableLocation = tableLocation.ifBlank { "In (እዚህ የሚበላ)" }.take(95),
+      waiterName = waiterName.ifBlank { "Waiter (አስተናጋጅ)" }.take(95),
+      foodSummary = summary,
+      expected = extra,
+      status = ServewareStatus.ISSUED,
+      createdAt = now,
+      waiterNote = cleanReason.take(280)
+    )
+    _servewareRecords.update { current -> listOf(record) + current }
+    servewareDao?.let { dao ->
+      repoScope.launch { dao.insertRecord(ServewareEntity.fromDomainModel(record)) }
+    }
+    firebaseSync?.syncServewareRecord(record)
+    return record
   }
 
   fun updateWaiterPin(waiterId: String, newPin: String): Boolean {
@@ -1921,6 +2899,8 @@ class CafeRepository {
           phone = it.phone,
           approvalStatus = it.approvalStatus,
           staffUid = it.staffUid,
+          cafeId = it.cafeId,
+          cafeName = it.cafeName,
           createdAt = it.createdAt,
           lastLoginAt = it.lastLoginAt
         )
@@ -1939,6 +2919,8 @@ class CafeRepository {
         phone = it.phone,
         approvalStatus = it.approvalStatus,
         staffUid = it.staffUid,
+        cafeId = it.cafeId,
+        cafeName = it.cafeName,
         createdAt = it.createdAt,
         lastLoginAt = it.lastLoginAt
       )
@@ -1950,10 +2932,21 @@ class CafeRepository {
         phone = it.phone,
         role = it.role,
         isLoggedIn = false,
-        approvalStatus = it.approvalStatus
+        approvalStatus = it.approvalStatus,
+        cafeId = it.cafeId,
+        cafeName = it.cafeName
       )
     }
-    _hasRegisteredManager.value = entities.any { isManagerRole(it.role) }
+    _hasRegisteredManager.value = cloudManagerLockKnown || entities.any { isManagerRole(it.role) }
+    val inferredCafe = entities.firstOrNull { it.cafeId.isNotBlank() }
+    if (inferredCafe != null && _activeCafeId.value.isBlank()) {
+      val normId = normalizeCafeCode(inferredCafe.cafeId)
+      _activeCafeId.value = normId
+      if (_activeCafeName.value.isBlank() && inferredCafe.cafeName.isNotBlank()) {
+        _activeCafeName.value = inferredCafe.cafeName
+      }
+      firebaseSync?.setActiveCafeContext(normId, _activeCafeName.value)
+    }
 
     // Dynamically keep active Waiters synced with approved registered waitstaff entities
     val existingWaiters = _waiters.value
@@ -2034,12 +3027,14 @@ class CafeRepository {
       return Result.failure(IllegalArgumentException("Incorrect Password / PIN for this account"))
     }
 
-    // Check Firestore approval status upon login if Firebase is connected/authenticated
+    // Check Firestore approval status upon login if Firebase is connected/authenticated,
+    // while honoring any unsynced local Manager approval decision on this device
     val remoteStatus = firebaseSync?.fetchApprovalStatusFromFirestore(
       accountId = matchedDbUser.id,
       staffUid = matchedDbUser.staffUid
     )
-    val effectiveStatus = remoteStatus ?: matchedDbUser.approvalStatus
+    val localPendingOverride = getPendingApprovalOverride(matchedDbUser.id, matchedDbUser.email)
+    val effectiveStatus = localPendingOverride ?: remoteStatus ?: matchedDbUser.approvalStatus
     if (effectiveStatus != matchedDbUser.approvalStatus) {
       if (userDao != null) {
         userDao?.updateApprovalStatus(matchedDbUser.id, effectiveStatus)
@@ -2056,6 +3051,9 @@ class CafeRepository {
       return Result.failure(PendingApprovalException(MSG_WAITING_FOR_ADMIN_APPROVAL))
     }
 
+    if (matchedDbUser.cafeId.isNotBlank()) {
+      switchActiveCafeIfNeeded(matchedDbUser.cafeId, matchedDbUser.cafeName)
+    }
     userDao?.updateLastLogin(matchedDbUser.id, System.currentTimeMillis())
     refreshUsersList()
     val profile = UserProfile(
@@ -2064,7 +3062,9 @@ class CafeRepository {
       phone = matchedDbUser.phone,
       role = matchedDbUser.role,
       isLoggedIn = true,
-      approvalStatus = effectiveStatus
+      approvalStatus = effectiveStatus,
+      cafeId = matchedDbUser.cafeId,
+      cafeName = matchedDbUser.cafeName
     )
     if (isWaiterRole(matchedDbUser.role)) {
       val existingWaiter = _waiters.value.find {
@@ -2094,7 +3094,11 @@ class CafeRepository {
     role: String,
     pin: String,
     phone: String = "",
-    waiterSection: String = "ውስጥ"
+    waiterSection: String = "ውስጥ",
+    cafeId: String = "",
+    cafeName: String = "",
+    createNewCafe: Boolean = false,
+    defaultApprovalStatus: String? = null
   ): Result<UserProfile> {
     val cleanName = fullName.trim()
     val cleanEmail = email.trim()
@@ -2121,13 +3125,33 @@ class CafeRepository {
       )
     }
 
-    val currentEntities = getCurrentEntities()
     val isManager = isManagerRole(cleanRole)
+    val requestedCafeId = normalizeCafeCode(cafeId).ifBlank {
+      if (createNewCafe) "" else _activeCafeId.value
+    }
+    val effectiveCafeId = if (createNewCafe) {
+      requestedCafeId.ifBlank { generateCafeCode() }
+    } else {
+      requestedCafeId.ifBlank { if (isManager) generateCafeCode() else "" }
+    }
+    val cleanCafeName = cafeName.trim().ifBlank {
+      if (!createNewCafe) _activeCafeName.value else ""
+    }
 
-    // Enforce Single Manager Rule
-    if (isManager && currentEntities.any { isManagerRole(it.role) }) {
+    if (createNewCafe && effectiveCafeId.isNotBlank()) {
+      switchActiveCafeIfNeeded(effectiveCafeId, cleanCafeName)
+    }
+
+    val currentEntities = getCurrentEntities()
+
+    // Enforce Single Manager Rule per cafe workspace
+    if (isManager && currentEntities.any {
+        isManagerRole(it.role) &&
+          (effectiveCafeId.isBlank() || it.cafeId.isBlank() || it.cafeId.equals(effectiveCafeId, ignoreCase = true))
+      }
+    ) {
       return Result.failure(
-        IllegalStateException("አንድ ስራ አስኪያጅ ብቻ መመዝገብ ይችላል። (Only one Manager is allowed to register.)")
+        IllegalStateException("አንድ ስራ አስኪያጅ ብቻ መመዝገብ ይችላል። (Only one Manager is allowed per cafe.)")
       )
     }
 
@@ -2137,19 +3161,33 @@ class CafeRepository {
       return Result.failure(IllegalArgumentException("An account with this email or phone already exists. Please sign in."))
     }
 
-    // Default approval status: 'pending' for registering users; sole Manager is 'approved' so they can access dashboard approvals
-    val defaultApprovalStatus = if (isManager) APPROVAL_STATUS_APPROVED else APPROVAL_STATUS_PENDING
-    val currentUid = firebaseSync?.currentFirebaseUid().orEmpty()
+    if (effectiveCafeId.isNotBlank()) {
+      _activeCafeId.value = effectiveCafeId
+      if (cleanCafeName.isNotBlank()) {
+        _activeCafeName.value = cleanCafeName
+      }
+      firebaseSync?.setActiveCafeContext(effectiveCafeId, _activeCafeName.value)
+    }
+
+    // Self-registered staff default to 'pending'; Manager & Manager pre-added staff start 'approved'
+    val effectiveApprovalStatus = defaultApprovalStatus
+      ?: if (isManager) APPROVAL_STATUS_APPROVED else APPROVAL_STATUS_PENDING
+    val authUid = firebaseSync?.currentFirebaseUid().orEmpty()
+    val authEmail = firebaseSync?.currentFirebaseEmail()?.trim().orEmpty()
+    val isSelfRegistration = authUid.isNotBlank() && (authEmail.isBlank() || authEmail.equals(cleanEmail, ignoreCase = true))
+    val assignedStaffUid = if (isSelfRegistration) authUid else ""
 
     val newEntity = UserEntity(
       id = "user_${System.currentTimeMillis()}_${(100..999).random()}",
       fullName = cleanName,
-      email = cleanEmail,
+      email = cleanEmail.lowercase(),
       role = cleanRole,
       pin = cleanPin,
       phone = cleanPhone,
-      approvalStatus = defaultApprovalStatus,
-      staffUid = currentUid
+      approvalStatus = effectiveApprovalStatus,
+      staffUid = assignedStaffUid,
+      cafeId = effectiveCafeId,
+      cafeName = cleanCafeName
     )
 
     if (userDao != null) {
@@ -2159,18 +3197,34 @@ class CafeRepository {
       syncAccountStateFromEntities(currentEntities + newEntity)
     }
 
-    firebaseSync?.syncRegisteredUserToFirestore(
+    val syncRes = firebaseSync?.syncRegisteredUserToFirestore(
       accountId = newEntity.id,
       fullName = newEntity.fullName,
       email = newEntity.email,
       phone = newEntity.phone,
       role = newEntity.role,
       isManager = isManager,
-      approvalStatus = defaultApprovalStatus,
-      staffUid = currentUid
+      approvalStatus = effectiveApprovalStatus,
+      staffUid = assignedStaffUid,
+      cafeId = newEntity.cafeId,
+      cafeName = newEntity.cafeName
     )
+    if (isManager && syncRes != null && syncRes.isFailure) {
+      cloudManagerLockKnown = true
+      if (userDao != null) {
+        userDao?.deleteUser(newEntity.id)
+        refreshUsersList()
+      } else {
+        syncAccountStateFromEntities(currentEntities)
+      }
+      _hasRegisteredManager.value = true
+      return Result.failure(
+        syncRes.exceptionOrNull()
+          ?: IllegalStateException("አንድ ስራ አስኪያጅ ብቻ መመዝገብ ይችላል። (Could not create cafe Manager workspace.)")
+      )
+    }
 
-    if (isWaiterRole(newEntity.role) && defaultApprovalStatus == APPROVAL_STATUS_APPROVED) {
+    if (isWaiterRole(newEntity.role) && effectiveApprovalStatus == APPROVAL_STATUS_APPROVED) {
       val newWaiter = WaiterProfile(
         id = "w_${newEntity.id}",
         name = cleanName,
@@ -2191,8 +3245,10 @@ class CafeRepository {
       email = newEntity.email,
       phone = newEntity.phone,
       role = newEntity.role,
-      isLoggedIn = defaultApprovalStatus == APPROVAL_STATUS_APPROVED,
-      approvalStatus = defaultApprovalStatus
+      isLoggedIn = effectiveApprovalStatus == APPROVAL_STATUS_APPROVED,
+      approvalStatus = effectiveApprovalStatus,
+      cafeId = newEntity.cafeId,
+      cafeName = newEntity.cafeName
     )
     return Result.success(profile)
   }
@@ -2212,18 +3268,13 @@ class CafeRepository {
       return Result.failure(IllegalStateException("The sole Manager account cannot be set to pending"))
     }
 
-    val sync = firebaseSync
-    if (sync != null && sync.currentFirebaseUid() != null) {
-      val remoteRes = sync.updateApprovalStatusInFirestore(
-        accountId = target.id,
-        staffUid = target.staffUid,
-        approvalStatus = safeStatus
-      )
-      if (remoteRes.isFailure) {
-        return Result.failure(remoteRes.exceptionOrNull() ?: IllegalStateException("Failed to update approval status in Firestore"))
-      }
-    }
-
+    // Persist locally first so Manager approval always works even when logged in via Phone/Email + Password or offline
+    savePendingApprovalSync(
+      userId = target.id,
+      email = target.email,
+      staffUid = target.staffUid,
+      status = safeStatus
+    )
     if (userDao != null) {
       userDao?.updateApprovalStatus(userId, safeStatus)
       refreshUsersList()
@@ -2231,6 +3282,20 @@ class CafeRepository {
       syncAccountStateFromEntities(
         currentEntities.map { if (it.id == userId) it.copy(approvalStatus = safeStatus) else it }
       )
+    }
+
+    val sync = firebaseSync
+    if (sync != null && sync.currentFirebaseUid() != null) {
+      ensureApprovedManagerProfileSynced(sync)
+      val remoteRes = sync.updateApprovalStatusInFirestore(
+        accountId = target.id,
+        staffUid = target.staffUid,
+        approvalStatus = safeStatus
+      )
+      if (remoteRes.isSuccess) {
+        clearPendingApprovalSync(target.id, target.email)
+        flushPendingApprovalSyncs()
+      }
     }
     return Result.success(Unit)
   }
@@ -2326,7 +3391,9 @@ class CafeRepository {
       role = updated.role,
       isManager = isManagerRole(updated.role),
       approvalStatus = updated.approvalStatus,
-      staffUid = updated.staffUid
+      staffUid = updated.staffUid,
+      cafeId = updated.cafeId,
+      cafeName = updated.cafeName
     )
 
     // Sync Waiters list according to updated work role (only if approved)
@@ -2370,7 +3437,11 @@ class CafeRepository {
       syncAccountStateFromEntities(currentEntities.filterNot { it.id == userId })
     }
 
-    firebaseSync?.deleteStaffAccountFromFirestore(userId)
+    firebaseSync?.deleteStaffAccountFromFirestore(
+      accountId = userId,
+      staffUid = target.staffUid,
+      cafeIdToDelete = if (isManagerRole(target.role)) target.cafeId else ""
+    )
 
     _passwordResetRequests.update { it - userId }
     _waiters.update { list ->
@@ -2415,12 +3486,23 @@ class CafeRepository {
       clearUserSession(context)
       return
     }
+    val effectiveCafeId = normalizeCafeCode(profile.cafeId.ifBlank { _activeCafeId.value })
+    val effectiveCafeName = profile.cafeName.ifBlank { _activeCafeName.value }
+    if (effectiveCafeId.isNotBlank()) {
+      _activeCafeId.value = effectiveCafeId
+      if (effectiveCafeName.isNotBlank()) {
+        _activeCafeName.value = effectiveCafeName
+      }
+      firebaseSync?.setActiveCafeContext(effectiveCafeId, _activeCafeName.value)
+    }
     val prefs = context.getSharedPreferences("gahwa_auth_session", Context.MODE_PRIVATE)
     prefs.edit()
       .putString("user_name", profile.fullName)
       .putString("user_email", profile.email)
       .putString("user_phone", profile.phone)
       .putString("user_role", profile.role)
+      .putString("cafe_id", effectiveCafeId)
+      .putString("cafe_name", effectiveCafeName)
       .putBoolean("is_logged_in", profile.isLoggedIn)
       .apply()
   }
@@ -2433,12 +3515,16 @@ class CafeRepository {
     val phone = prefs.getString("user_phone", "") ?: ""
     val name = prefs.getString("user_name", "Staff Member") ?: "Staff Member"
     val role = prefs.getString("user_role", "Waitstaff / አስተናጋጅ") ?: "Waitstaff / አስተናጋጅ"
+    val cafeId = prefs.getString("cafe_id", "") ?: ""
+    val cafeName = prefs.getString("cafe_name", "") ?: ""
     return UserProfile(
       fullName = name,
       email = email,
       phone = phone,
       role = role,
-      isLoggedIn = true
+      isLoggedIn = true,
+      cafeId = cafeId,
+      cafeName = cafeName
     )
   }
 
@@ -2454,7 +3540,8 @@ class CafeRepository {
       accountId = matched.id,
       staffUid = matched.staffUid
     )
-    val effectiveStatus = remoteStatus ?: matched.approvalStatus
+    val localPendingOverride = getPendingApprovalOverride(matched.id, matched.email)
+    val effectiveStatus = localPendingOverride ?: remoteStatus ?: matched.approvalStatus
     if (effectiveStatus != matched.approvalStatus) {
       if (userDao != null) {
         userDao?.updateApprovalStatus(matched.id, effectiveStatus)
@@ -2468,13 +3555,18 @@ class CafeRepository {
     if (!effectiveStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
       return null
     }
+    if (matched.cafeId.isNotBlank()) {
+      switchActiveCafeIfNeeded(matched.cafeId, matched.cafeName)
+    }
     return UserProfile(
       fullName = matched.fullName,
       email = matched.email,
       phone = matched.phone,
       role = matched.role,
       isLoggedIn = true,
-      approvalStatus = effectiveStatus
+      approvalStatus = effectiveStatus,
+      cafeId = matched.cafeId,
+      cafeName = matched.cafeName
     )
   }
 
