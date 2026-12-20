@@ -168,4 +168,131 @@ class WaiterOperationsTest {
     assertEquals(10, reconciliation.totalOrders)
     assertEquals(850.0, reconciliation.totalRevenue, 0.001)
   }
+
+  @Test
+  fun `exact waiter matching prevents short names capturing other waiters`() {
+    assertTrue(com.example.model.doesWaiterMatch("Ali", "Ali (አስተናጋጅ)"))
+    assertTrue(com.example.model.doesWaiterMatch("  Hana  ", "hana"))
+    assertFalse(com.example.model.doesWaiterMatch("Ali", "Almaz"))
+    assertFalse(com.example.model.doesWaiterMatch("Almaz", "Ali"))
+    assertFalse(com.example.model.doesWaiterMatch("", "Ali"))
+  }
+
+  @Test
+  fun `formatEtbAmount preserves decimals without truncating cents`() {
+    assertEquals("125.50", com.example.model.formatEtbAmount(125.5))
+    assertEquals("200", com.example.model.formatEtbAmount(200.0))
+    assertEquals("-0.50", com.example.model.formatEtbAmount(-0.5))
+  }
+
+  @Test
+  fun `effectivePaymentMethod prioritizes cashierVerificationMethod`() {
+    val order = CafeOrder(
+      id = "ord_eff",
+      orderNumber = 201,
+      tableNumber = 1,
+      tableLocation = "Main",
+      waiterName = "Hana",
+      timeAgo = "now",
+      items = listOf(OrderItem("i1", "Buna", 1, 50.0)),
+      status = OrderStatus.SERVED,
+      paymentStatus = PaymentStatus.PAID,
+      paymentMethod = PaymentMethod.CASH,
+      cashierVerificationMethod = PaymentMethod.TELEBIRR
+    )
+    assertEquals(PaymentMethod.TELEBIRR, com.example.model.effectivePaymentMethod(order))
+  }
+
+  @Test
+  fun `old-day orders are excluded from today reconciliation`() {
+    val repository = com.example.data.CafeRepository()
+    val todayOrder = repository.createOrder(
+      tableNumber = 1,
+      tableLocation = "Main",
+      waiterName = "Hana",
+      items = listOf(OrderItem("m30", "Tegabino", 1, 200.0))
+    )
+    repository.processPayment(todayOrder.id, PaymentMethod.CASH, 200.0, 0.0)
+
+    val yesterday = java.util.Calendar.getInstance().apply {
+      add(java.util.Calendar.DAY_OF_YEAR, -1)
+    }
+    val yesterdayLabel = com.example.model.todayDateLabel(yesterday.timeInMillis)
+    val todayLabel = com.example.model.todayDateLabel()
+
+    assertFalse(com.example.model.isTimestampOnDate(yesterday.timeInMillis, todayLabel))
+    assertTrue(com.example.model.isTimestampOnDate(todayOrder.timestamp, todayLabel))
+
+    val yesterdayRecon = repository.calculateShiftReconciliation("Hana", dateLabel = yesterdayLabel)
+    assertEquals(0, yesterdayRecon.totalOrders)
+    assertEquals(0.0, yesterdayRecon.totalRevenue, 0.001)
+
+    val todayRecon = repository.calculateShiftReconciliation("Hana", dateLabel = todayLabel)
+    assertEquals(1, todayRecon.totalOrders)
+    assertEquals(200.0, todayRecon.cashRevenue, 0.001)
+  }
+
+  @Test
+  fun `yesterday verified shift does not lock today shift`() {
+    val repository = com.example.data.CafeRepository()
+    val yesterday = java.util.Calendar.getInstance().apply {
+      add(java.util.Calendar.DAY_OF_YEAR, -1)
+    }
+    val yesterdayLabel = com.example.model.todayDateLabel(yesterday.timeInMillis)
+    val todayLabel = com.example.model.todayDateLabel()
+
+    // Close and verify yesterday's shift for Hana
+    repository.verifyWaiterShiftByCashier(
+      waiterName = "Hana",
+      cashierName = "Meron",
+      collectedCash = 0.0,
+      verifiedDigitalAmount = 0.0,
+      note = "Closed yesterday",
+      dateLabel = yesterdayLabel
+    )
+
+    val yesterdaySaved = repository.calculateShiftReconciliation("Hana", dateLabel = yesterdayLabel)
+    assertTrue(yesterdaySaved.isSubmitted)
+    assertTrue(yesterdaySaved.cashierVerified)
+
+    // Today must start fresh and unlocked
+    val todayFresh = repository.calculateShiftReconciliation("Hana", dateLabel = todayLabel)
+    assertFalse(todayFresh.isSubmitted)
+    assertFalse(todayFresh.cashierVerified)
+  }
+
+  @Test
+  fun `unpaid orders block waiter shift submission and decimal cash computes exact variance`() {
+    val repository = com.example.data.CafeRepository()
+    val order = repository.createOrder(
+      tableNumber = 3,
+      tableLocation = "Main",
+      waiterName = "Dawit",
+      items = listOf(OrderItem("m30", "Tegabino", 1, 125.50))
+    )
+
+    // Unpaid -> blocked
+    val blockedRecon = repository.calculateShiftReconciliation("Dawit", customCountedCash = 125.0)
+    assertEquals(1, blockedRecon.unpaidOrdersCount)
+    val blockedResult = repository.submitShiftReconciliation(blockedRecon)
+    assertTrue(blockedResult is com.example.model.ShiftSubmitResult.BlockedUnpaidOrders)
+
+    // Pay order and verify decimal variance
+    repository.processPayment(order.id, PaymentMethod.CASH, 125.50, 0.0)
+    val paidRecon = repository.calculateShiftReconciliation("Dawit", customCountedCash = 125.0)
+    assertEquals(0, paidRecon.unpaidOrdersCount)
+    assertEquals(-0.50, paidRecon.discrepancy, 0.001)
+
+    val submittedResult = repository.submitShiftReconciliation(paidRecon)
+    assertTrue(submittedResult is com.example.model.ShiftSubmitResult.Submitted)
+    val submitted = (submittedResult as com.example.model.ShiftSubmitResult.Submitted).reconciliation
+    assertTrue(submitted.isSubmitted)
+    assertEquals(125.0, submitted.countedCash, 0.001)
+    assertEquals(-0.50, submitted.discrepancy, 0.001)
+
+    // Ensure duplicate waiter label forms collapse to one entry in Cashier EOD
+    val cashierList = repository.getAllWaitersShiftReconciliations()
+    val dawitRows = cashierList.filter { com.example.model.doesWaiterMatch(it.waiterName, "Dawit") }
+    assertEquals(1, dawitRows.size)
+  }
 }

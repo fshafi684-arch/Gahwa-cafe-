@@ -29,7 +29,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -322,64 +321,6 @@ fun RawInventoryTabContent(
           onEdit = { editTarget = item },
           onDelete = { deleteTarget = item }
         )
-      }
-    }
-
-    // Under the Inventory Table: Prominent Add Inventory Card & Action
-    item {
-      Card(
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("add_inventory_under_table_card"),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = HbWarmCream),
-        border = BorderStroke(1.5.dp, HbCaramel)
-      ) {
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(18.dp),
-          horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-          ) {
-            Icon(
-              imageVector = Icons.Default.AddCircle,
-              contentDescription = null,
-              tint = HbCaramel,
-              modifier = Modifier.size(24.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-              text = "አዲስ ጥሬ ዕቃ ወደ ሰንጠረዥ ጨምር",
-              color = HbDarkRoast,
-              fontSize = 15.5.sp,
-              fontWeight = FontWeight.Bold
-            )
-          }
-          Spacer(modifier = Modifier.height(4.dp))
-          Text(
-            text = "አዳዲስ ግብዓቶችን (ቡና፣ ወተት፣ ስኳር፣ ስጋ ወዘተ) በመመዝገብ የክምችት ሰንጠረዡን ያሳድጉ",
-            color = Color(0xFF7A4A2B),
-            fontSize = 12.5.sp,
-            textAlign = TextAlign.Center
-          )
-          Spacer(modifier = Modifier.height(14.dp))
-          Button(
-            onClick = { showAddDialog = true },
-            colors = ButtonDefaults.buttonColors(containerColor = HbCaramel, contentColor = HbFrothWhite),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("add_inventory_under_table_button")
-          ) {
-            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("አዲስ ጥሬ ዕቃ መዝግብ (Add Inventory Item)", fontWeight = FontWeight.Bold)
-          }
-        }
       }
     }
 

@@ -398,4 +398,61 @@ class AuthSecurityTest {
     assertFalse("Cafe 1 accounts must be isolated out after switching to Cafe 2", repo.registeredAccounts.value.any { it.email == "hanna@gahwacafe.com" })
     assertEquals("keep_me", licensePrefs.getString("test_license_marker", null))
   }
+
+  @Test
+  fun `google sign-in resolves email and displayName from providerData, credentialId, or JWT when FirebaseUser email is null`() {
+    val header = android.util.Base64.encodeToString(
+      """{"alg":"RS256","typ":"JWT"}""".toByteArray(),
+      android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
+    )
+    val payload = android.util.Base64.encodeToString(
+      """{"email":"jwt.manager@gmail.com","name":"Merkato Owner"}""".toByteArray(),
+      android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
+    )
+    val fakeJwt = "$header.$payload.sig"
+
+    // 1. FirebaseUser.email is null, providerData has email
+    assertEquals(
+      "provider.user@gmail.com",
+      com.example.data.FirebaseSyncService.resolveGoogleAccountEmail(
+        firebaseUserEmail = null,
+        providerEmails = listOf(null, "  provider.user@gmail.com  "),
+        additionalProfileEmail = "other@gmail.com",
+        credentialId = "cred@gmail.com",
+        idToken = fakeJwt
+      )
+    )
+
+    // 2. FirebaseUser.email and providerData are null, falls back to credentialId or JWT claim
+    assertEquals(
+      "cred.user@gmail.com",
+      com.example.data.FirebaseSyncService.resolveGoogleAccountEmail(
+        firebaseUserEmail = "",
+        providerEmails = listOf(null, ""),
+        additionalProfileEmail = null,
+        credentialId = "cred.user@gmail.com",
+        idToken = fakeJwt
+      )
+    )
+    assertEquals(
+      "jwt.manager@gmail.com",
+      com.example.data.FirebaseSyncService.resolveGoogleAccountEmail(
+        firebaseUserEmail = null,
+        providerEmails = emptyList(),
+        additionalProfileEmail = null,
+        credentialId = "non-email-subject-id",
+        idToken = fakeJwt
+      )
+    )
+    assertEquals(
+      "Merkato Owner",
+      com.example.data.FirebaseSyncService.resolveGoogleDisplayName(
+        firebaseDisplayName = null,
+        providerNames = emptyList(),
+        additionalProfileName = null,
+        credentialDisplayName = null,
+        idToken = fakeJwt
+      )
+    )
+  }
 }

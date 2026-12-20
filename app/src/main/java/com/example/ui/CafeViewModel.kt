@@ -20,6 +20,7 @@ import com.example.model.LowStockAlert
 import com.example.model.MSG_WAITING_FOR_ADMIN_APPROVAL
 import com.example.model.ManagerTab
 import com.example.model.MenuItem
+import com.example.model.MenuItemStockAvailability
 import com.example.model.MenuItemStockProfit
 import com.example.model.OrderItem
 import com.example.model.OrderPlacementResult
@@ -32,10 +33,12 @@ import com.example.model.RecipeItem
 import com.example.model.RegisteredStaffAccount
 import com.example.model.ServewareBundle
 import com.example.model.ServewareControlRecord
+import com.example.model.StaffInviteCode
 import com.example.model.TableCleanliness
 import com.example.model.UserProfile
 import com.example.model.WaiterProfile
 import com.example.model.WaiterShiftReconciliation
+import com.example.model.calculateMenuItemAvailability
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -96,6 +99,7 @@ class CafeViewModel(
   val waiters: StateFlow<List<WaiterProfile>> = repository.waiters
   val tables: StateFlow<List<CafeTable>> = repository.tables
   val shiftReconciliations: StateFlow<Map<String, WaiterShiftReconciliation>> = repository.shiftReconciliations
+  val shiftReconSyncStates: StateFlow<Map<String, com.example.model.ShiftReconciliationSyncState>> = repository.shiftReconSyncStates
   val servewareRecords: StateFlow<List<ServewareControlRecord>> = repository.servewareRecords
 
   // Inventory, Recipes & Real-Time Alerts
@@ -535,10 +539,46 @@ class CafeViewModel(
 
   val registeredStaffUsers: StateFlow<List<UserProfile>> = repository.users
   val registeredAccounts: StateFlow<List<RegisteredStaffAccount>> = repository.registeredAccounts
+  val staffInvites: StateFlow<List<StaffInviteCode>> = repository.staffInvites
   val hasRegisteredManager: StateFlow<Boolean> = repository.hasRegisteredManager
   val activeCafeId: StateFlow<String> = repository.activeCafeId
   val activeCafeName: StateFlow<String> = repository.activeCafeName
   val passwordResetRequests: StateFlow<Set<String>> = repository.passwordResetRequests
+
+  val menuAvailability: StateFlow<Map<String, MenuItemStockAvailability>> = combine(
+    menuItems,
+    recipes,
+    inventory,
+    cart
+  ) { items, recs, inv, currentCart ->
+    calculateMenuItemAvailability(
+      menuItems = items,
+      recipes = recs,
+      inventory = inv,
+      cart = currentCart
+    )
+  }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+  fun createStaffInvite(
+    staffName: String,
+    assignedRole: String,
+    waiterSection: String = "ውስጥ",
+    onSuccess: (StaffInviteCode) -> Unit = {},
+    onError: (String) -> Unit = {}
+  ) {
+    viewModelScope.launch {
+      val res = repository.createStaffInvite(staffName, assignedRole, waiterSection)
+      res.onSuccess(onSuccess).onFailure { ex ->
+        onError(ex.localizedMessage ?: "Failed to create invite code")
+      }
+    }
+  }
+
+  fun revokeStaffInvite(code: String) {
+    viewModelScope.launch {
+      repository.revokeStaffInvite(code)
+    }
+  }
 
   fun clearAuthError() {
     _authError.value = null
@@ -1018,16 +1058,38 @@ class CafeViewModel(
     _selectedRoom.value = room
   }
 
+  fun canKitchenPrepareOrder(orderId: String): Pair<Boolean, String?> =
+    repository.canKitchenPrepareOrder(orderId)
+
+  fun tryAdvanceKitchenOrderStatus(orderId: String, newStatus: OrderStatus): Pair<Boolean, String?> {
+    val (canPrepare, reason) = repository.canKitchenPrepareOrder(orderId)
+    if (!canPrepare) {
+      return false to (reason ?: "በቂ ክምችት ወይም የምግብ ግብዓት የለም")
+    }
+    repository.updateOrderStatus(orderId, newStatus)
+    return true to null
+  }
+
   fun updateOrderStatus(orderId: String, newStatus: OrderStatus) {
     repository.updateOrderStatus(orderId, newStatus)
   }
 
-  fun deleteOrder(orderId: String): CafeOrder? {
-    return repository.deleteOrder(orderId)
+  fun canCurrentUserDeleteOrders(): Boolean {
+    val user = _currentUser.value
+    if (user.isLoggedIn) {
+      return repository.isCashierRole(user.role)
+    }
+    return _isCashierAuthenticated.value && !_isManagerAuthenticated.value
   }
 
-  fun restoreOrder(order: CafeOrder) {
-    repository.restoreOrder(order)
+  fun deleteOrder(orderId: String): CafeOrder? {
+    if (!canCurrentUserDeleteOrders()) return null
+    return repository.deleteOrder(orderId, callerIsCashier = true)
+  }
+
+  fun restoreOrder(order: CafeOrder): Boolean {
+    if (!canCurrentUserDeleteOrders()) return false
+    return repository.restoreOrder(order, callerIsCashier = true)
   }
 
   fun processPayment(
@@ -1097,12 +1159,20 @@ class CafeViewModel(
     repository.markTableNeedsCleaning(tableNumber, room)
   }
 
-  fun getShiftReconciliation(waiterName: String, customCountedCash: Double? = null): WaiterShiftReconciliation {
-    return repository.calculateShiftReconciliation(waiterName, customCountedCash)
+  fun getShiftReconciliation(
+    waiterName: String,
+    customCountedCash: Double? = null,
+    dateLabel: String = com.example.model.todayDateLabel()
+  ): WaiterShiftReconciliation {
+    return repository.calculateShiftReconciliation(waiterName, customCountedCash, dateLabel)
   }
 
-  fun submitShiftReconciliation(reconciliation: WaiterShiftReconciliation) {
-    repository.submitShiftReconciliation(reconciliation)
+  fun submitShiftReconciliation(reconciliation: WaiterShiftReconciliation): com.example.model.ShiftSubmitResult {
+    return repository.submitShiftReconciliation(reconciliation)
+  }
+
+  fun retryShiftReconciliationSync(reconId: String) {
+    repository.retryShiftReconciliationSync(reconId)
   }
 
   fun verifyWaiterShiftByCashier(
@@ -1110,19 +1180,23 @@ class CafeViewModel(
     cashierName: String,
     collectedCash: Double,
     verifiedDigitalAmount: Double,
-    note: String = ""
+    note: String = "",
+    dateLabel: String = com.example.model.todayDateLabel()
   ) {
     repository.verifyWaiterShiftByCashier(
       waiterName = waiterName,
       cashierName = cashierName,
       collectedCash = collectedCash,
       verifiedDigitalAmount = verifiedDigitalAmount,
-      note = note
+      note = note,
+      dateLabel = dateLabel
     )
   }
 
-  fun getAllWaitersShiftReconciliations(): List<WaiterShiftReconciliation> {
-    return repository.getAllWaitersShiftReconciliations()
+  fun getAllWaitersShiftReconciliations(
+    dateLabel: String = com.example.model.todayDateLabel()
+  ): List<WaiterShiftReconciliation> {
+    return repository.getAllWaitersShiftReconciliations(dateLabel)
   }
 
   fun updateExpectedServeware(
@@ -1177,11 +1251,24 @@ class CafeViewModel(
   }
 
   fun addItemToCart(menuItemId: String, withPackaging: Boolean = false) {
+    val availability = calculateMenuItemAvailability(
+      menuItems = menuItems.value,
+      recipes = recipes.value,
+      inventory = inventory.value,
+      cart = _cart.value
+    )[menuItemId]
+
+    if (availability != null && (!availability.isAvailable || availability.maxAddableQty <= 0)) {
+      _orderErrorMessage.value = availability.blockingReason
+        ?: "ክምችት ወይም የምግብ ግብዓት አልቋል (Insufficient stock or recipe ingredients)"
+      return
+    }
+
     val targetItem = menuItems.value.find { it.id == menuItemId }
     _cart.update { current ->
       val count = current[menuItemId] ?: 0
-      if (targetItem != null && targetItem.trackStock && (targetItem.stockQuantity <= 0 || count >= targetItem.stockQuantity)) {
-        current // Exceeded available inventory
+      if (targetItem != null && (!targetItem.isAvailable || (targetItem.trackStock && (targetItem.stockQuantity <= 0 || count >= targetItem.stockQuantity)))) {
+        current
       } else {
         if (withPackaging && _isTakeaway.value) {
           _itemPackaging.update { pkgMap ->
@@ -1441,6 +1528,14 @@ class CafeViewModel(
     lowStockThreshold: Int? = null
   ) {
     repository.updateMenuItem(itemId, name, category, price, description, costPrice, stockQuantity, trackStock, lowStockThreshold)
+  }
+
+  fun deleteMenuItem(itemId: String): MenuItem? {
+    val deleted = repository.deleteMenuItem(itemId)
+    if (deleted != null) {
+      deleteItemCompletelyFromCart(itemId)
+    }
+    return deleted
   }
 
   fun updateMenuItemStock(itemId: String, newStock: Int) {

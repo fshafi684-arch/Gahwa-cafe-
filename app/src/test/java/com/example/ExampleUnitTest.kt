@@ -4,15 +4,31 @@ import com.example.data.CafeRepository
 import com.example.model.OrderItem
 import com.example.model.OrderStatus
 import com.example.ui.CafeViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ExampleUnitTest {
+  @Before
+  fun setUpMainDispatcher() {
+    Dispatchers.setMain(Dispatchers.Unconfined)
+  }
+
+  @After
+  fun tearDownMainDispatcher() {
+    Dispatchers.resetMain()
+  }
   @Test
   fun testNoSampleRecordsByDefault() = runBlocking {
     val repository = CafeRepository()
@@ -124,20 +140,33 @@ class ExampleUnitTest {
       waiterName = "Sara",
       items = listOf(OrderItem(menuItemId = "10", name = "Cappuccino", quantity = 1, unitPrice = 75.0))
     )
-
+    repository.verifyOrderByCashier(order.id, "Meron Cashier")
     assertEquals(1, viewModel.orders.value.size)
 
-    // Swipe to Delete action
+    // Without Cashier authentication (e.g., Waiter, Chef, or Manager), delete MUST be rejected
+    viewModel.lockCashierPortal()
+    val blockedDelete = viewModel.deleteOrder(order.id)
+    assertEquals(null, blockedDelete)
+    assertEquals(1, viewModel.orders.value.size)
+    assertEquals(null, repository.deleteOrder(order.id, callerIsCashier = false))
+
+    // Manager PIN authenticates Manager (NOT Cashier) -> STILL blocked from deleting orders
+    assertTrue(viewModel.authenticateManager("8888"))
+    viewModel.authenticateCashier("2222")
+    assertEquals(null, viewModel.deleteOrder(order.id))
+    viewModel.lockManagerPortal()
+
+    // Pure Cashier authentication CAN delete & undo-restore even after cashier verification
+    assertTrue(viewModel.authenticateCashier("2222"))
     val deleted = viewModel.deleteOrder(order.id)
     assertEquals(order.id, deleted?.id)
     assertEquals(0, viewModel.orders.value.size)
 
-    // Swipe Undo action
-    viewModel.restoreOrder(deleted!!)
+    assertTrue(viewModel.restoreOrder(deleted!!))
     assertEquals(1, viewModel.orders.value.size)
     assertEquals(order.id, viewModel.orders.value.first().id)
 
-    // Swipe to Complete action (PREPARING -> READY -> SERVED)
+    // Kitchen completion action (PREPARING -> READY -> SERVED)
     viewModel.updateOrderStatus(order.id, OrderStatus.READY)
     assertEquals(OrderStatus.READY, viewModel.orders.value.first().status)
 
@@ -585,5 +614,168 @@ class ExampleUnitTest {
     assertEquals(1, finalRec.cashierVerifiedCounts.dishes)
     assertEquals(0, finalRec.totalMissing)
     assertEquals(false, finalRec.hasDiscrepancy)
+  }
+
+  @Test
+  fun testGoogleEmailResolutionFallbacks() {
+    assertEquals(
+      "provider@gmail.com",
+      com.example.data.FirebaseSyncService.resolveGoogleAccountEmail(
+        firebaseUserEmail = null,
+        providerEmails = listOf(null, "  provider@gmail.com  "),
+        additionalProfileEmail = "other@gmail.com",
+        credentialId = "cred@gmail.com",
+        idToken = null
+      )
+    )
+    assertEquals(
+      "profile@gmail.com",
+      com.example.data.FirebaseSyncService.resolveGoogleAccountEmail(
+        firebaseUserEmail = "",
+        providerEmails = listOf("", null),
+        additionalProfileEmail = "profile@gmail.com",
+        credentialId = "cred@gmail.com",
+        idToken = null
+      )
+    )
+    assertEquals(
+      "cred@gmail.com",
+      com.example.data.FirebaseSyncService.resolveGoogleAccountEmail(
+        firebaseUserEmail = null,
+        providerEmails = emptyList(),
+        additionalProfileEmail = null,
+        credentialId = "cred@gmail.com",
+        idToken = null
+      )
+    )
+    assertEquals(
+      "Gahwa Owner",
+      com.example.data.FirebaseSyncService.resolveGoogleDisplayName(
+        firebaseDisplayName = null,
+        providerNames = listOf(null, " Gahwa Owner "),
+        additionalProfileName = "Backup Name",
+        credentialDisplayName = "Cred Name",
+        idToken = null
+      )
+    )
+  }
+
+  @Test
+  fun testRecipeAndMenuStockBlocksWaiterAndKitchen() = runBlocking {
+    val repository = CafeRepository()
+    val viewModel = CafeViewModel(repository)
+
+    val pasta = viewModel.menuItems.value.first { it.id == "m18" }
+    // Configure recipe: Pasta needs 200g dry pasta; set dry pasta inventory to 150g (NOT enough for 1 order!)
+    viewModel.addInventoryItem("Dry Pasta", currentStock = 150.0, unitCost = 0.2, threshold = 200.0, unit = "grams")
+    viewModel.addOrUpdateRecipe(pasta.id, "Dry Pasta", quantityNeeded = 200.0)
+
+    // 1. Waiter tries to add item -> blocked immediately due to insufficient recipe ingredient
+    viewModel.addItemToCart(pasta.id)
+    assertEquals(0, viewModel.cart.value[pasta.id] ?: 0)
+    assertNotNull(viewModel.orderErrorMessage.value)
+    assertTrue(viewModel.menuAvailability.value[pasta.id]?.isAvailable == false)
+
+    // 2. Direct submission attempt -> also returns InsufficientStock
+    val blockedSubmit = repository.createOrderWithInventoryTransaction(
+      tableNumber = 1,
+      tableLocation = "Main room",
+      waiterName = "Blen",
+      items = listOf(OrderItem(pasta.id, pasta.name, 1, pasta.price, pasta.costPrice))
+    )
+    assertTrue(blockedSubmit is com.example.model.OrderPlacementResult.InsufficientStock)
+
+    // 3. Kitchen receives an external/synced order while inventory lacks ingredients -> Kitchen advancement is blocked
+    val externalOrder = com.example.model.CafeOrder(
+      id = "ord_ext_shortage_test",
+      orderNumber = 999,
+      tableNumber = 2,
+      tableLocation = "Main room",
+      waiterName = "Blen",
+      timeAgo = "Just now",
+      items = listOf(OrderItem(pasta.id, pasta.name, 1, pasta.price, pasta.costPrice)),
+      status = OrderStatus.PREPARING,
+      totalSalePrice = pasta.price,
+      cogs = pasta.costPrice,
+      netProfit = (pasta.price - pasta.costPrice).coerceAtLeast(0.0)
+    )
+    repository.injectRemoteSyncedOrderForTesting(externalOrder)
+    val (canPrepBefore, reasonBefore) = viewModel.canKitchenPrepareOrder(externalOrder.id)
+    assertEquals(false, canPrepBefore)
+    assertNotNull(reasonBefore)
+    val (kitchenOk, kitchenErr) = viewModel.tryAdvanceKitchenOrderStatus(externalOrder.id, OrderStatus.READY)
+    assertEquals(false, kitchenOk)
+    assertNotNull(kitchenErr)
+    assertEquals(OrderStatus.PREPARING, viewModel.orders.value.first { it.id == externalOrder.id }.status)
+
+    // 4. Restock Dry Pasta to 500g -> Waiter can add up to 2 portions, blocked on 3rd; Kitchen can now complete
+    viewModel.restockInventoryItem("Dry Pasta", 350.0) // now 500g
+    val (canPrepAfter, _) = viewModel.canKitchenPrepareOrder(externalOrder.id)
+    assertEquals(true, canPrepAfter)
+    val (kitchenOkAfter, _) = viewModel.tryAdvanceKitchenOrderStatus(externalOrder.id, OrderStatus.READY)
+    assertEquals(true, kitchenOkAfter)
+
+    viewModel.clearOrderErrorMessage()
+    viewModel.addItemToCart(pasta.id)
+    viewModel.addItemToCart(pasta.id)
+    assertEquals(2, viewModel.cart.value[pasta.id])
+    // 3rd portion needs 600g > 500g -> blocked!
+    viewModel.addItemToCart(pasta.id)
+    assertEquals(2, viewModel.cart.value[pasta.id])
+
+    val okSubmit = viewModel.submitCurrentOrderWithResult()
+    assertTrue(okSubmit is com.example.model.OrderPlacementResult.Success)
+    // Dry Pasta deducted: 500g - 400g = 100g
+    val remainingPasta = viewModel.inventory.value.first { it.itemName == "Dry Pasta" }.currentStock
+    assertEquals(100.0, remainingPasta, 0.01)
+
+    // Cashier deletes that order -> inventory restocked back to 500g
+    val placedId = (okSubmit as com.example.model.OrderPlacementResult.Success).order.id
+    viewModel.authenticateCashier("2222")
+    assertNotNull(viewModel.deleteOrder(placedId))
+    val restockedPasta = viewModel.inventory.value.first { it.itemName == "Dry Pasta" }.currentStock
+    assertEquals(500.0, restockedPasta, 0.01)
+  }
+
+  @Test
+  fun testUniqueSingleUseStaffInvites() = runBlocking {
+    val repository = CafeRepository()
+
+    // Shared short cafe code format MUST be rejected by personal invite validator
+    assertEquals(false, com.example.model.isValidStaffInviteCode("GHW-7K2M9"))
+    assertEquals(true, com.example.model.isValidStaffInviteCode("ghw-8k2m-9p4q"))
+
+    val inv1 = repository.createStaffInvite("Dawit", "Waitstaff / አስተናጋጅ", "ውስጥ").getOrThrow()
+    val inv2 = repository.createStaffInvite("Meron", "Cashier / ገንዘብ ያዥ", "ውስጥ").getOrThrow()
+    assertNotEquals("Each staff member must get a distinct code", inv1.code, inv2.code)
+    assertTrue(com.example.model.isValidStaffInviteCode(inv1.code))
+
+    // Redeeming inv1 once succeeds; attempting to redeem inv1 for another email fails
+    val firstRedeem = repository.redeemLocalStaffInviteForTesting(inv1.code, "dawit@gmail.com")
+    assertTrue(firstRedeem.isSuccess)
+    val secondRedeem = repository.redeemLocalStaffInviteForTesting(inv1.code, "stranger@gmail.com")
+    assertTrue(secondRedeem.isFailure)
+  }
+
+  @Test
+  fun testDeleteMenuItemCleansRecipesAlertsAndCart() = runBlocking {
+    val repository = CafeRepository()
+    val viewModel = CafeViewModel(repository)
+
+    val initialCount = viewModel.menuItems.value.size
+    val target = viewModel.menuItems.value.first { it.id == "m1" }
+    viewModel.addInventoryItem("Coffee Beans", currentStock = 500.0, unitCost = 0.5, threshold = 50.0, unit = "g")
+    viewModel.addOrUpdateRecipe(target.id, "Coffee Beans", quantityNeeded = 15.0)
+    viewModel.addItemToCart(target.id)
+    assertEquals(1, viewModel.cart.value[target.id])
+
+    val deleted = viewModel.deleteMenuItem(target.id)
+    assertNotNull(deleted)
+    assertEquals(target.id, deleted?.id)
+    assertEquals(initialCount - 1, viewModel.menuItems.value.size)
+    assertTrue(viewModel.menuItems.value.none { it.id == target.id })
+    assertTrue(viewModel.recipes.value.none { it.menuItemId == target.id })
+    assertEquals(null, viewModel.cart.value[target.id])
+    assertEquals(null, viewModel.deleteMenuItem("nonexistent_id"))
   }
 }

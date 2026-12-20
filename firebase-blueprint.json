@@ -130,6 +130,27 @@
       },
       "required": ["id", "cafeId", "ownerUid", "fullName", "email", "phone", "role", "isManager", "approvalStatus", "createdAt", "updatedAt"]
     },
+    "StaffInvite": {
+      "title": "Single-Use Personal Staff Invite Code",
+      "description": "Unique single-use invite code (GHW-XXXX-XXXX) created by a cafe Manager for an individual staff member and consumed once upon Google Sign-Up",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "description": "Unique 1-time invite code e.g. GHW-8K2M-9P4Q" },
+        "cafeId": { "type": "string" },
+        "cafeName": { "type": "string" },
+        "staffName": { "type": "string" },
+        "assignedRole": { "type": "string" },
+        "waiterSection": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "status": { "type": "string", "enum": ["unused", "used"] },
+        "usedByUid": { "type": "string" },
+        "usedByEmail": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "cafeId", "staffName", "assignedRole", "createdByUid", "status", "usedByUid", "usedByEmail", "createdAtMs", "createdAt", "updatedAt"]
+    },
     "ServewareRecord": {
       "title": "Serveware Control Record",
       "description": "Tracks dishes, cups, forks, spoons, and juice glasses issued per dine-in order, collected by waiter, and verified by cashier",
@@ -236,6 +257,10 @@
     "/staff_accounts/{accountId}": {
       "schema": { "$ref": "#/entities/StaffAccount" },
       "description": "Staff accounts managed and approved/revoked by their cafe's Manager"
+    },
+    "/staff_invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Unique single-use per-staff invite codes created by a cafe Manager and marked used atomically on signup"
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/CafeOrder" },

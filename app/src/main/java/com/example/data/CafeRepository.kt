@@ -21,12 +21,18 @@ import com.example.data.local.ShiftReconciliationEntity
 import com.example.model.APPROVAL_STATUS_APPROVED
 import com.example.model.APPROVAL_STATUS_PENDING
 import com.example.model.CloudSyncStatus
+import com.example.model.INVITE_STATUS_UNUSED
+import com.example.model.INVITE_STATUS_USED
 import com.example.model.MSG_WAITING_FOR_ADMIN_APPROVAL
 import com.example.model.RegisteredStaffAccount
+import com.example.model.StaffInviteCode
 import com.example.model.UserProfile
 import com.example.model.generateCafeCode
+import com.example.model.generateStaffInviteCode
 import com.example.model.isValidCafeCode
+import com.example.model.isValidStaffInviteCode
 import com.example.model.normalizeCafeCode
+import com.example.model.normalizeStaffInviteCode
 import com.example.data.sync.NetworkConnectivityMonitor
 import com.example.model.CafeOrder
 import com.example.model.CafeTable
@@ -47,11 +53,18 @@ import com.example.model.PaymentStatus
 import com.example.model.ServewareBundle
 import com.example.model.ServewareControlRecord
 import com.example.model.ServewareStatus
+import com.example.model.ShiftReconciliationSyncState
+import com.example.model.ShiftSubmitResult
 import com.example.model.TableCleanliness
 import com.example.model.WaiterProfile
 import com.example.model.WaiterShiftReconciliation
 import com.example.model.buildReconciliationId
 import com.example.model.calculateExpectedServeware
+import com.example.model.doesWaiterMatch
+import com.example.model.effectivePaymentMethod
+import com.example.model.isTimestampOnDate
+import com.example.model.normalizeWaiterKey
+import com.example.model.todayDateLabel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -84,6 +97,11 @@ class CafeRepository {
 
   private val _registeredAccounts = MutableStateFlow<List<RegisteredStaffAccount>>(emptyList())
   val registeredAccounts: StateFlow<List<RegisteredStaffAccount>> = _registeredAccounts.asStateFlow()
+
+  private val _staffInvites = MutableStateFlow<List<StaffInviteCode>>(emptyList())
+  val staffInvites: StateFlow<List<StaffInviteCode>> = _staffInvites.asStateFlow()
+
+  private val _locallyDeductedOrderIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
   @Volatile private var cloudManagerLockKnown: Boolean = false
   private val _hasRegisteredManager = MutableStateFlow(false)
@@ -252,12 +270,12 @@ class CafeRepository {
         ensureServewareRecordForOrder(ord, syncToCloud = false)
       }
 
-      // Load durable EOD shift reconciliations
+      // Load durable EOD shift reconciliations keyed by unique date+waiter ID
       val savedRecons = srDao.getAllReconciliations().map { it.toDomainModel() }
       if (savedRecons.isNotEmpty()) {
         _shiftReconciliations.update { current ->
           val map = current.toMutableMap()
-          savedRecons.forEach { rec -> map.putIfAbsent(rec.waiterName, rec) }
+          savedRecons.forEach { rec -> map.putIfAbsent(rec.id, rec) }
           map
         }
       }
@@ -426,7 +444,7 @@ class CafeRepository {
 
 
 
-  // 71 Menu Catalog items matching the official menu and prices
+  // 68 Menu Catalog items matching the official menu and prices
   private val _menuItems = MutableStateFlow(
     listOf(
       // Hot Drinks (ትኩስ መጠጦች)
@@ -439,7 +457,7 @@ class CafeRepository {
       MenuItem("m7", "Tea (እስፔሻል ሻይ)", "ትኩስ መጠጦች", 100.0, "በቅመማ ቅመም የተዘጋጀ ልዩ ሻይ"),
       MenuItem("m8", "Kashir (ቀሽር)", "ትኩስ መጠጦች", 40.0, "ባህላዊ የቡና ቀሽር ሻይ"),
       MenuItem("m9", "pent (ለውዝ)", "ትኩስ መጠጦች", 60.0, "ጣፋጭ የለውዝ ትኩስ መጠጥ"),
-      MenuItem("m10", "Sprice (አስፐሪስ)", "ትኩስ መጠጦች", 40.0, "ትኩስ ሻይና ቡና ድብልቅ"),
+      MenuItem("m10", "Tea & Coffee Mix (አስፐሪስ)", "ትኩስ መጠጦች", 40.0, "ትኩስ ሻይና ቡና ድብልቅ"),
 
       // Breakfast & Snacks (ቁርስ እና ፈጣን ምግብ)
       MenuItem("m11", "Enkulal Firfir (እንቁላል ፍርፍር)", "ቁርስ እና ፈጣን ምግብ", 150.0, "በሽንኩርትና ቃሪያ የተጠበሰ እንቁላል ፍርፍር"),
@@ -453,14 +471,12 @@ class CafeRepository {
       MenuItem("m19", "Sudan Ful (ሱዳን ፉል)", "ቁርስ እና ፈጣን ምግብ", 170.0, "በባህላዊ የሱዳን መንገድ የተዘጋጀ ፉል"),
       MenuItem("m20", "Ayeb be Enkulal (አይብ በእንቁላል)", "ቁርስ እና ፈጣን ምግብ", 200.0, "የተጠበሰ እንቁላል ከለስላሳ አይብ ጋር"),
       MenuItem("m21", "Chechebsa (ቸቸብሳ)", "ቁርስ እና ፈጣን ምግብ", 200.0, "በተነጠረ ለጋ ቅቤና በርበሬ የተጠበሰ ቂጣ"),
-      MenuItem("m22", "Chachabsa (ጨጨብሳ)", "ቁርስ እና ፈጣን ምግብ", 170.0, "ለስላሳ ጨጨብሳ በቅቤ"),
       MenuItem("m23", "Fatira (ፈጢራ)", "ቁርስ እና ፈጣን ምግብ", 150.0, "ትኩስ ፈጢራ"),
       MenuItem("m24", "Special Fatira (ፈጢራ ስፔሻል)", "ቁርስ እና ፈጣን ምግብ", 170.0, "በእንቁላልና ማር የቀረበ ልዩ ፈጢራ"),
       MenuItem("m25", "Enkulal Sandwich Special (እንቁላል ሳንድዊች ስፔሻል)", "ቁርስ እና ፈጣን ምግብ", 170.0, "በዳቦ የተዘጋጀ ልዩ የእንቁላል ሳንድዊች"),
       MenuItem("m26", "Cake (ኬክ ተቆራጭ)", "ቁርስ እና ፈጣን ምግብ", 70.0, "ጣፋጭ የተቆረጠ ኬክ", costPrice = 30.0, stockQuantity = 6, lowStockThreshold = 10),
       MenuItem("m27", "bred (ዳቦ)", "ቁርስ እና ፈጣን ምግብ", 20.0, "ትኩስ ዳቦ"),
       MenuItem("m28", "enjara (እንጀራ)", "ቁርስ እና ፈጣን ምግብ", 25.0, "ንፁህ የጤፍ እንጀራ"),
-      MenuItem("m29", "Take away (ቴክ አዌ)", "ቁርስ እና ፈጣን ምግብ", 10.0, "የመያዣና የማሸጊያ ክፍያ"),
 
       // Traditional & Main Dishes (ባህላዊ እና ዋና ምግቦች)
       MenuItem("m30", "Tegabino (ተጋቢኖ)", "ባህላዊ እና ዋና ምግቦች", 190.0, "በትኩሱ በሸክላ ድስት የሚንተከተክ ተጋቢኖ"),
@@ -484,7 +500,6 @@ class CafeRepository {
       MenuItem("m48", "Mahberawi (ማህበራዊ)", "ባህላዊ እና ዋና ምግቦች", 230.0, "ለአንድ ላይ የሚቀርብ ማህበራዊ በያይነት"),
       MenuItem("m49", "Agelegle (አገልግል)", "ባህላዊ እና ዋና ምግቦች", 350.0, "በባህላዊ አገልግል የቀረበ የበለፀገ ምግብ"),
       MenuItem("m50", "Ergo (እርጎ)", "ባህላዊ እና ዋና ምግቦች", 120.0, "ቀዝቃዛና ንፁህ እርጎ"),
-      MenuItem("m51", "Pasta Firfir (ፓስታ ፍርፍር)", "ባህላዊ እና ዋና ምግቦች", 190.0, "ፓስታና እንጀራ ፍርፍር በአንድ ላይ"),
 
       // Fish Specials (የዓሳ ምግቦች)
       MenuItem("m52", "Asa Gulashe (አሳ ጉላሽ)", "የዓሳ ምግቦች", 330.0, "ጣፋጭ የዓሳ ጉላሽ መረቅ በእንጀራ ወይም ዳቦ"),
@@ -498,7 +513,7 @@ class CafeRepository {
       // Juices & Cold Drinks (ትኩስ ጁስ እና ለስላሳ መጠጦች)
       MenuItem("m59", "Avocado (አቮካዶ)", "ትኩስ ጁስ እና ለስላሳ መጠጦች", 150.0, "ትኩስ የተፈጥሮ አቮካዶ ጁስ"),
       MenuItem("m60", "Mango (ማንጎ)", "ትኩስ ጁስ እና ለስላሳ መጠጦች", 150.0, "ጣፋጭ የማንጎ ጁስ"),
-      MenuItem("m61", "sprice (እስፐርስ)", "ትኩስ ጁስ እና ለስላሳ መጠጦች", 150.0, "የተለያዩ ፍራፍሬዎች ድብልቅ ስፕሪስ ጁስ"),
+      MenuItem("m61", "Mixed Fruit Spris (ስፕሪስ ጁስ)", "ትኩስ ጁስ እና ለስላሳ መጠጦች", 150.0, "የተለያዩ ፍራፍሬዎች ድብልቅ ስፕሪስ ጁስ"),
       MenuItem("m62", "telba (ተልባ)", "ትኩስ ጁስ እና ለስላሳ መጠጦች", 150.0, "የተፈጥሮ የተልባ መጠጥ"),
       MenuItem("m63", "Special Juice (ስፔሻል ጁስ)", "ትኩስ ጁስ እና ለስላሳ መጠጦች", 170.0, "ልዩ የተመረጡ ፍራፍሬዎች ጁስ"),
       MenuItem("m64", "Special telba (ስፔሻል ተልባ)", "ትኩስ ጁስ እና ለስላሳ መጠጦች", 170.0, "በልዩ መንገድ የተዘጋጀ ተልባ"),
@@ -597,6 +612,9 @@ class CafeRepository {
   private val _shiftReconciliations = MutableStateFlow<Map<String, WaiterShiftReconciliation>>(emptyMap())
   val shiftReconciliations: StateFlow<Map<String, WaiterShiftReconciliation>> = _shiftReconciliations.asStateFlow()
 
+  private val _shiftReconSyncStates = MutableStateFlow<Map<String, ShiftReconciliationSyncState>>(emptyMap())
+  val shiftReconSyncStates: StateFlow<Map<String, ShiftReconciliationSyncState>> = _shiftReconSyncStates.asStateFlow()
+
   private val _servewareRecords = MutableStateFlow<List<ServewareControlRecord>>(emptyList())
   val servewareRecords: StateFlow<List<ServewareControlRecord>> = _servewareRecords.asStateFlow()
 
@@ -618,12 +636,15 @@ class CafeRepository {
       _activeLowStockAlerts.value = emptyList()
       _bankDeposits.value = emptyList()
       _shiftReconciliations.value = emptyMap()
+      _shiftReconSyncStates.value = emptyMap()
       _servewareRecords.value = emptyList()
       _waiters.value = emptyList()
       _cashiers.value = emptyList()
       _selectedCashier.value = null
       _users.value = emptyList()
       _registeredAccounts.value = emptyList()
+      _staffInvites.value = emptyList()
+      _locallyDeductedOrderIds.clear()
       cloudManagerLockKnown = false
       _hasRegisteredManager.value = false
       _activeCafeId.value = ""
@@ -726,11 +747,24 @@ class CafeRepository {
           _shiftReconciliations.update { current ->
             val map = current.toMutableMap()
             val toPersist = mutableListOf<ShiftReconciliationEntity>()
+            val syncedIds = mutableSetOf<String>()
             for (remote in remoteRecons) {
-              val local = map[remote.waiterName]
-              if (local == null || remote.cashierVerified || !local.cashierVerified) {
-                map[remote.waiterName] = remote
+              val local = map[remote.id]
+              val remoteWins = when {
+                local == null -> true
+                remote.cashierVerified && !local.cashierVerified -> true
+                remote.cashierVerified && local.cashierVerified ->
+                  (remote.cashierVerifiedAt ?: 0L) >= (local.cashierVerifiedAt ?: 0L)
+                local.cashierVerified -> false
+                remote.isSubmitted && !local.isSubmitted -> true
+                remote.isSubmitted && local.isSubmitted ->
+                  (remote.submittedTimestamp ?: 0L) >= (local.submittedTimestamp ?: 0L)
+                else -> true
+              }
+              if (remoteWins) {
+                map[remote.id] = remote
                 toPersist.add(ShiftReconciliationEntity.fromDomainModel(remote))
+                syncedIds.add(remote.id)
               }
             }
             if (toPersist.isNotEmpty()) {
@@ -738,13 +772,24 @@ class CafeRepository {
                 repoScope.launch { dao.insertReconciliations(toPersist) }
               }
             }
+            if (syncedIds.isNotEmpty()) {
+              _shiftReconSyncStates.update { states ->
+                val updated = states.toMutableMap()
+                syncedIds.forEach { updated[it] = ShiftReconciliationSyncState.SYNCED }
+                updated
+              }
+            }
             map
           }
+          retryPendingShiftReconciliations()
         }
         service.startRealtimeStaffSyncForManager { remoteStaff ->
           repoScope.launch {
             mergeRemoteStaffAccounts(remoteStaff)
           }
+        }
+        service.startRealtimeStaffInvitesSyncForManager { remoteInvites ->
+          _staffInvites.value = remoteInvites
         }
         service.setOnAuthConnectedListener {
           repoScope.launch {
@@ -834,12 +879,15 @@ class CafeRepository {
       _orders.value = emptyList()
       _bankDeposits.value = emptyList()
       _shiftReconciliations.value = emptyMap()
+      _shiftReconSyncStates.value = emptyMap()
       _servewareRecords.value = emptyList()
       _waiters.value = emptyList()
       _cashiers.value = emptyList()
       _selectedCashier.value = null
       _users.value = emptyList()
       _registeredAccounts.value = emptyList()
+      _staffInvites.value = emptyList()
+      _locallyDeductedOrderIds.clear()
       _passwordResetRequests.value = emptySet()
       approvalSyncPrefs()?.edit()?.clear()?.apply()
       cloudManagerLockKnown = false
@@ -934,6 +982,7 @@ class CafeRepository {
     if (isMgrSynced) {
       flushPendingApprovalSyncs()
       sync.attachStaffListenerIfApprovedManager()
+      sync.attachStaffInvitesListenerIfApprovedManager()
     }
     sync.refreshCloudListenersForCurrentRole()
     syncPendingOrdersToCloud()
@@ -1197,7 +1246,7 @@ class CafeRepository {
     val cleanPhone = phone.trim()
     val cleanPin = pin.trim()
     val cleanCafeName = cafeName.trim()
-    val normCafeCode = normalizeCafeCode(cafeCode)
+    val normInviteCode = normalizeStaffInviteCode(cafeCode)
     val isManager = isManagerRole(cleanRole)
 
     if (!isLikelyPhoneNumber(cleanPhone)) {
@@ -1212,8 +1261,8 @@ class CafeRepository {
       onError("እባክዎ የካፌዎን ስም ያስገቡ (Please enter your Cafe / Business Name to create a workspace)")
       return
     }
-    if (!isManager && !isValidCafeCode(normCafeCode)) {
-      onError("እባክዎ ከስራ አስኪያጅዎ የተሰጠውን ትክክለኛ የካፌ መለያ ኮድ (ምሳሌ፦ GHW-7K2M9) ያስገቡ (Enter your Cafe Join Code, or tap Sign in with Google if your Manager already added you)")
+    if (!isManager && !isValidStaffInviteCode(normInviteCode)) {
+      onError("እባክዎ ከስራ አስኪያጅዎ ለእርስዎ ብቻ የተሰጠውን የተለየ መጋበዣ ኮድ (ምሳሌ፦ GHW-8K2M-9P4Q) ያስገቡ (Enter your personal single-use invite code, or tap Sign in with Google if your Manager already added you)")
       return
     }
 
@@ -1295,26 +1344,45 @@ class CafeRepository {
             return@launch
           }
 
-          // 3. New Staff self-sign-up -> Verify Cafe Join Code belongs to a registered cafe
-          val workspace = sync.lookupCafeByCode(normCafeCode)
-          if (workspace == null) {
+          // 3. New Staff self-sign-up -> Verify personal single-use invite code
+          val invite = sync.lookupStaffInviteByCode(normInviteCode)
+          if (invite == null) {
             sync.signOut(context, onComplete = {}, coroutineScope = coroutineScope)
-            onError("በዚህ ኮድ ($normCafeCode) የተመዘገበ ካፌ አልተገኘም። ስራ አስኪያጅዎን ትክክለኛውን ኮድ ይጠይቁ ወይም በቀጥታ እንዲያስገቡዎት ይንገሯቸው። (No cafe found for Join Code $normCafeCode.)")
+            onError("ይህ የግል መጋበዣ ኮድ ($normInviteCode) አልተገኘም ወይም ተሰርዟል። ስራ አስኪያጅዎን አዲስ የግል ኮድ ይጠይቁ። (Invalid or revoked personal invite code $normInviteCode.)")
+            return@launch
+          }
+          if (invite.isUsed) {
+            sync.signOut(context, onComplete = {}, coroutineScope = coroutineScope)
+            onError("ይህ የመጋበዣ ኮድ ($normInviteCode) ቀድሞ በሌላ ሰራተኛ ጥቅም ላይ ውሏል። ስራ አስኪያጅዎን ለእርስዎ የተለየ አዲስ ኮድ ይጠይቁ። (Invite code $normInviteCode has already been used.)")
             return@launch
           }
 
-          switchActiveCafeIfNeeded(workspace.cafeId, workspace.cafeName)
+          val workspace = sync.lookupCafeByCode(invite.cafeId)
+          val targetCafeId = workspace?.cafeId ?: invite.cafeId
+          val targetCafeName = workspace?.cafeName?.ifBlank { invite.cafeName } ?: invite.cafeName
+          val effectiveRole = invite.assignedRole.ifBlank { cleanRole }
+          val effectiveSection = invite.waiterSection.ifBlank { waiterSection }
+
+          switchActiveCafeIfNeeded(targetCafeId, targetCafeName)
           val regResult = registerUser(
             fullName = resolvedName,
             email = googleEmail,
-            role = cleanRole,
+            role = effectiveRole,
             pin = cleanPin,
             phone = cleanPhone,
-            waiterSection = waiterSection,
-            cafeId = workspace.cafeId,
-            cafeName = workspace.cafeName
+            waiterSection = effectiveSection,
+            cafeId = targetCafeId,
+            cafeName = targetCafeName
           )
           regResult.onSuccess { profile ->
+            sync.markStaffInviteUsed(normInviteCode, googleEmail)
+            _staffInvites.update { list ->
+              list.map {
+                if (it.code == normInviteCode) {
+                  it.copy(status = INVITE_STATUS_USED, usedByUid = uid, usedByEmail = googleEmail.trim().lowercase())
+                } else it
+              }
+            }
             if (!profile.approvalStatus.equals(APPROVAL_STATUS_APPROVED, ignoreCase = true)) {
               clearUserSession(context)
               sync.signOut(context, onComplete = {}, coroutineScope = coroutineScope)
@@ -1331,6 +1399,86 @@ class CafeRepository {
       onError = onError,
       coroutineScope = coroutineScope
     )
+  }
+
+  suspend fun createStaffInvite(
+    staffName: String,
+    assignedRole: String,
+    waiterSection: String = "ውስጥ"
+  ): Result<StaffInviteCode> {
+    val cleanName = staffName.trim()
+    val cleanRole = assignedRole.trim().ifBlank { "Waitstaff / አስተናጋጅ" }
+    if (cleanName.isBlank()) {
+      return Result.failure(IllegalArgumentException("እባክዎ የሰራተኛውን ስም ያስገቡ (Staff name is required)"))
+    }
+    if (isManagerRole(cleanRole)) {
+      return Result.failure(IllegalArgumentException("Only Waiter, Cashier, or Chef invite codes can be generated"))
+    }
+    val entities = getCurrentEntities()
+    val mgrEntity = entities.firstOrNull { isManagerRole(it.role) }
+    val resolvedCafeId = normalizeCafeCode(_activeCafeId.value.ifBlank { mgrEntity?.cafeId.orEmpty() })
+      .ifBlank {
+        if (firebaseSync == null) generateCafeCode() else ""
+      }
+    if (!isValidCafeCode(resolvedCafeId)) {
+      return Result.failure(IllegalStateException("Active Cafe Workspace ID not found"))
+    }
+    val resolvedCafeName = _activeCafeName.value.ifBlank { mgrEntity?.cafeName.orEmpty() }
+
+    var candidate = StaffInviteCode(
+      code = generateStaffInviteCode(),
+      cafeId = resolvedCafeId,
+      cafeName = resolvedCafeName,
+      staffName = cleanName,
+      assignedRole = cleanRole,
+      waiterSection = waiterSection.ifBlank { "ውስጥ" },
+      createdByUid = firebaseSync?.currentFirebaseUid().orEmpty(),
+      status = INVITE_STATUS_UNUSED
+    )
+
+    val sync = firebaseSync
+    if (sync != null) {
+      if (sync.currentFirebaseUid() == null) {
+        return Result.failure(IllegalStateException("እባክዎ መጀመሪያ በGoogle Sign-In ይግቡ (Please sign in with Google to publish unique invite codes to the cloud)"))
+      }
+      ensureApprovedManagerProfileSynced(sync)
+      var lastErr: Throwable? = null
+      repeat(3) {
+        val res = sync.createStaffInviteInFirestore(candidate)
+        if (res.isSuccess) {
+          val created = res.getOrThrow()
+          _staffInvites.update { list -> listOf(created) + list.filterNot { it.code == created.code } }
+          return Result.success(created)
+        }
+        lastErr = res.exceptionOrNull()
+        candidate = candidate.copy(code = generateStaffInviteCode())
+      }
+      return Result.failure(lastErr ?: IllegalStateException("Could not create staff invite code"))
+    } else {
+      _staffInvites.update { list -> listOf(candidate) + list.filterNot { it.code == candidate.code } }
+      return Result.success(candidate)
+    }
+  }
+
+  suspend fun revokeStaffInvite(code: String): Result<Unit> {
+    val normCode = normalizeStaffInviteCode(code)
+    _staffInvites.update { list -> list.filterNot { it.code == normCode } }
+    return firebaseSync?.revokeStaffInviteFromFirestore(normCode) ?: Result.success(Unit)
+  }
+
+  fun redeemLocalStaffInviteForTesting(code: String, staffEmail: String): Result<StaffInviteCode> {
+    val normCode = normalizeStaffInviteCode(code)
+    if (!isValidStaffInviteCode(normCode)) {
+      return Result.failure(IllegalArgumentException("Invalid or shared code rejected: $normCode"))
+    }
+    val existing = _staffInvites.value.find { it.code == normCode }
+      ?: return Result.failure(IllegalArgumentException("Invite code not found: $normCode"))
+    if (existing.isUsed) {
+      return Result.failure(IllegalStateException("Invite code $normCode has already been used"))
+    }
+    val updated = existing.copy(status = INVITE_STATUS_USED, usedByEmail = staffEmail.trim().lowercase())
+    _staffInvites.update { list -> list.map { if (it.code == normCode) updated else it } }
+    return Result.success(updated)
   }
 
   fun signOutGoogle(
@@ -1414,7 +1562,15 @@ class CafeRepository {
     }
   }
 
-  fun deleteOrder(orderId: String): CafeOrder? {
+  /**
+   * Deletes an order. Strictly restricted to Cashier callers only — Waiters, Chefs, and Managers
+   * are blocked from deleting orders (both before and after verification).
+   */
+  fun deleteOrder(orderId: String, callerIsCashier: Boolean = false): CafeOrder? {
+    if (!callerIsCashier) {
+      runCatching { Log.w("CafeRepository", "Blocked unauthorized order deletion attempt for $orderId (Cashier role required)") }
+      return null
+    }
     var deletedOrder: CafeOrder? = null
     _orders.update { list ->
       val target = list.find { it.id == orderId }
@@ -1422,18 +1578,55 @@ class CafeRepository {
       list.filterNot { it.id == orderId }
     }
     deletedOrder?.let { order ->
-      // Restock items from deleted order
+      val wasLocallyDeducted = _locallyDeductedOrderIds.remove(orderId)
+      // Restock direct menu items from deleted order
       _menuItems.update { list ->
         list.map { item ->
-          val orderedItem = order.items.firstOrNull { it.menuItemId == item.id }
-          if (orderedItem != null && item.trackStock) {
-            val restored = item.stockQuantity + orderedItem.quantity
+          val totalQty = order.items.filter { it.menuItemId == item.id }.sumOf { it.quantity }
+          if (totalQty > 0 && item.trackStock) {
+            val restored = item.stockQuantity + totalQty
             item.copy(
               stockQuantity = restored,
               isAvailable = if (restored > 0) true else item.isAvailable
             )
           } else {
             item
+          }
+        }
+      }
+      if (wasLocallyDeducted) {
+        val invMap = _inventory.value.associateBy { it.itemName.trim().lowercase() }
+        val restoreByInvName = mutableMapOf<String, Double>()
+        for (orderItem in order.items) {
+          val recs = _recipes.value.filter { it.menuItemId == orderItem.menuItemId }
+          if (recs.isNotEmpty()) {
+            recs.forEach { rec ->
+              val key = rec.inventoryItemName.trim().lowercase()
+              restoreByInvName[key] = (restoreByInvName[key] ?: 0.0) + (rec.quantityNeeded * orderItem.quantity)
+            }
+          } else {
+            val fallbackInv = invMap[orderItem.name.trim().lowercase()]
+            if (fallbackInv != null) {
+              val key = fallbackInv.itemName.trim().lowercase()
+              restoreByInvName[key] = (restoreByInvName[key] ?: 0.0) + orderItem.quantity
+            }
+          }
+        }
+        if (restoreByInvName.isNotEmpty()) {
+          _inventory.update { list ->
+            list.map { inv ->
+              val addQty = restoreByInvName[inv.itemName.trim().lowercase()] ?: 0.0
+              if (addQty > 0.0) inv.copy(currentStock = inv.currentStock + addQty) else inv
+            }
+          }
+          inventoryDao?.let { invDao ->
+            repoScope.launch {
+              for ((key, addQty) in restoreByInvName) {
+                val matchedInv = invMap[key] ?: continue
+                val existingDb = invDao.getInventoryItem(matchedInv.itemName) ?: continue
+                invDao.updateStock(matchedInv.itemName, existingDb.current_stock + addQty)
+              }
+            }
           }
         }
       }
@@ -1458,17 +1651,22 @@ class CafeRepository {
     return deletedOrder
   }
 
-  fun restoreOrder(order: CafeOrder) {
+  fun restoreOrder(order: CafeOrder, callerIsCashier: Boolean = false): Boolean {
+    if (!callerIsCashier) {
+      runCatching { Log.w("CafeRepository", "Blocked unauthorized order restore attempt for ${order.id} (Cashier role required)") }
+      return false
+    }
     val orderToRestore = order.copy(isSyncedToCloud = false, syncPending = true)
     _orders.update { list ->
       if (list.any { it.id == orderToRestore.id }) list else (list + orderToRestore).sortedByDescending { it.timestamp }
     }
+    _locallyDeductedOrderIds.add(orderToRestore.id)
     // Re-deduct stock for restored order
     _menuItems.update { list ->
       list.map { item ->
-        val orderedItem = orderToRestore.items.firstOrNull { it.menuItemId == item.id }
-        if (orderedItem != null && item.trackStock) {
-          val remaining = (item.stockQuantity - orderedItem.quantity).coerceAtLeast(0)
+        val totalQty = orderToRestore.items.filter { it.menuItemId == item.id }.sumOf { it.quantity }
+        if (totalQty > 0 && item.trackStock) {
+          val remaining = (item.stockQuantity - totalQty).coerceAtLeast(0)
           item.copy(
             stockQuantity = remaining,
             isAvailable = if (remaining == 0) false else item.isAvailable
@@ -1501,6 +1699,95 @@ class CafeRepository {
         }
       }
     }
+    return true
+  }
+
+  /**
+   * Validates that direct [MenuItem] availability/stock AND all recipe ingredients in [InventoryItem]
+   * are sufficient for the requested [items].
+   */
+  fun validateIngredientsAndStockForOrder(items: List<OrderItem>): OrderPlacementResult.InsufficientStock? {
+    val qtyByMenuId = mutableMapOf<String, Int>()
+    for (orderItem in items) {
+      qtyByMenuId[orderItem.menuItemId] = (qtyByMenuId[orderItem.menuItemId] ?: 0) + orderItem.quantity
+    }
+    val menuMap = _menuItems.value.associateBy { it.id }
+    for ((menuId, totalQty) in qtyByMenuId) {
+      val menuItem = menuMap[menuId] ?: continue
+      if (!menuItem.isAvailable) {
+        return OrderPlacementResult.InsufficientStock(
+          itemName = menuItem.name,
+          required = totalQty.toDouble(),
+          available = menuItem.stockQuantity.toDouble(),
+          message = "${menuItem.name} አልቋል / በአሁኑ ጊዜ አይገኝም (Item is currently unavailable)"
+        )
+      }
+      if (menuItem.trackStock && menuItem.stockQuantity < totalQty) {
+        return OrderPlacementResult.InsufficientStock(
+          itemName = menuItem.name,
+          required = totalQty.toDouble(),
+          available = menuItem.stockQuantity.toDouble(),
+          message = "ክምችት በቂ አይደለም: ${menuItem.name}! የሚያስፈልገው: $totalQty፣ በክምችት ያለው: ${menuItem.stockQuantity}።"
+        )
+      }
+    }
+
+    val invList = _inventory.value
+    if (invList.isNotEmpty()) {
+      val invByName = invList.associateBy { it.itemName.trim().lowercase() }
+      val requiredIngredients = mutableMapOf<String, Double>()
+      val recipesByMenuId = _recipes.value.groupBy { it.menuItemId }
+      for (orderItem in items) {
+        val itemRecipes = recipesByMenuId[orderItem.menuItemId].orEmpty()
+        if (itemRecipes.isNotEmpty()) {
+          for (rec in itemRecipes) {
+            val key = rec.inventoryItemName.trim().lowercase()
+            requiredIngredients[key] = (requiredIngredients[key] ?: 0.0) + (rec.quantityNeeded * orderItem.quantity)
+          }
+        } else {
+          val fallbackKey = orderItem.name.trim().lowercase()
+          if (invByName.containsKey(fallbackKey)) {
+            requiredIngredients[fallbackKey] = (requiredIngredients[fallbackKey] ?: 0.0) + orderItem.quantity.toDouble()
+          }
+        }
+      }
+      for ((ingKey, neededQty) in requiredIngredients) {
+        val inv = invByName[ingKey] ?: continue
+        if (inv.currentStock + 1e-6 < neededQty) {
+          return OrderPlacementResult.InsufficientStock(
+            itemName = inv.itemName,
+            required = neededQty,
+            available = inv.currentStock,
+            message = "የምግብ ግብዓት ክምችት በቂ አይደለም: ${inv.itemName}! የሚያስፈልገው: $neededQty ${inv.unit}፣ ያለው: ${inv.currentStock} ${inv.unit}።"
+          )
+        }
+      }
+    }
+    return null
+  }
+
+  /**
+   * Verifies whether the kitchen has enough stock and recipe ingredients to prepare/complete [orderId].
+   * Locally placed orders whose ingredients were already reserved/deducted at placement time remain
+   * executable unless a synced/external order arrives without local stock reservation.
+   */
+  fun canKitchenPrepareOrder(orderId: String): Pair<Boolean, String?> {
+    val order = _orders.value.find { it.id == orderId }
+      ?: return false to "Order not found"
+    if (order.id in _locallyDeductedOrderIds) {
+      return true to null
+    }
+    val shortage = validateIngredientsAndStockForOrder(order.items)
+    return if (shortage != null) {
+      false to "ኩሽና ማዘጋጀት አይችልም — ${shortage.message}"
+    } else {
+      true to null
+    }
+  }
+
+  internal fun injectRemoteSyncedOrderForTesting(order: CafeOrder) {
+    _locallyDeductedOrderIds.remove(order.id)
+    _orders.update { listOf(order) + it }
   }
 
   suspend fun createOrderWithInventoryTransaction(
@@ -1512,6 +1799,32 @@ class CafeRepository {
     takeawayFee: Double? = null,
     expectedServewareOverride: ServewareBundle? = null
   ): OrderPlacementResult {
+    // Validate direct MenuItem availability / stock before attempting inventory deduction
+    val menuQtyMap = mutableMapOf<String, Int>()
+    for (orderItem in items) {
+      menuQtyMap[orderItem.menuItemId] = (menuQtyMap[orderItem.menuItemId] ?: 0) + orderItem.quantity
+    }
+    val menuById = _menuItems.value.associateBy { it.id }
+    for ((menuId, totalQty) in menuQtyMap) {
+      val menuItem = menuById[menuId] ?: continue
+      if (!menuItem.isAvailable) {
+        return OrderPlacementResult.InsufficientStock(
+          itemName = menuItem.name,
+          required = totalQty.toDouble(),
+          available = menuItem.stockQuantity.toDouble(),
+          message = "${menuItem.name} አልቋል / በአሁኑ ጊዜ አይገኝም (Item is currently unavailable)"
+        )
+      }
+      if (menuItem.trackStock && menuItem.stockQuantity < totalQty) {
+        return OrderPlacementResult.InsufficientStock(
+          itemName = menuItem.name,
+          required = totalQty.toDouble(),
+          available = menuItem.stockQuantity.toDouble(),
+          message = "ክምችት በቂ አይደለም: ${menuItem.name}! የሚያስፈልገው: $totalQty፣ በክምችት ያለው: ${menuItem.stockQuantity}።"
+        )
+      }
+    }
+
     val db = cafeDatabase
     val invDao = inventoryDao
     val recDao = recipeDao
@@ -1555,7 +1868,7 @@ class CafeRepository {
         // 2. Validate Inventory - BLOCK THE ORDER IF STOCK IS INSUFFICIENT
         for ((ingredientName, neededQty) in requiredIngredients) {
           val inv = invDao.getInventoryItem(ingredientName)
-          if (inv != null && inv.current_stock < neededQty) {
+          if (inv != null && inv.current_stock + 1e-6 < neededQty) {
             return@withTransaction OrderPlacementResult.InsufficientStock(
               itemName = ingredientName,
               required = neededQty,
@@ -1579,7 +1892,6 @@ class CafeRepository {
             invDao.updateStock(ingredientName, newStock)
 
             // INJECT THE REAL-TIME ALARM TRIGGER
-            // Right after the deduction query, conditional check:
             if (newStock <= inv.low_stock_threshold) {
               val alert = LowStockAlert(
                 itemName = inv.item_name,
@@ -1626,14 +1938,15 @@ class CafeRepository {
 
       if (transactionResult is OrderPlacementResult.Success) {
         val order = transactionResult.order
+        _locallyDeductedOrderIds.add(order.id)
         _orders.update { listOf(order) + it }
 
         // Deduct direct menu item stock for catalog UI sync
         _menuItems.update { list ->
           list.map { menuItem ->
-            val orderedItem = items.firstOrNull { it.menuItemId == menuItem.id }
-            if (orderedItem != null && menuItem.trackStock) {
-              val remaining = (menuItem.stockQuantity - orderedItem.quantity).coerceAtLeast(0)
+            val orderedQty = menuQtyMap[menuItem.id] ?: 0
+            if (orderedQty > 0 && menuItem.trackStock) {
+              val remaining = (menuItem.stockQuantity - orderedQty).coerceAtLeast(0)
               menuItem.copy(
                 stockQuantity = remaining,
                 isAvailable = if (remaining == 0) false else menuItem.isAvailable
@@ -1648,12 +1961,11 @@ class CafeRepository {
         _tables.update { tableList ->
           tableList.map { table ->
             if (table.number == tableNumber && table.room == tableLocation) {
-              val updatedTable = table.copy(
+              table.copy(
                 isOccupied = true,
                 assignedWaiter = waiterName,
                 activeOrderId = order.id
               )
-              updatedTable
             } else {
               table
             }
@@ -1667,7 +1979,7 @@ class CafeRepository {
         }
         // Check if any menu item just dropped into low or out of stock
         _menuItems.value.filter { item ->
-          items.any { it.menuItemId == item.id } && (item.isLowStock || item.isOutOfStock)
+          menuQtyMap.containsKey(item.id) && (item.isLowStock || item.isOutOfStock)
         }.forEach { item ->
           _dismissedLowStockNames.remove(item.name)
           _realtimeLowStockAlerts.tryEmit(
@@ -1690,8 +2002,65 @@ class CafeRepository {
 
       return transactionResult
     } else {
-      // In-memory atomic fallback
-      val calculatedCogs = items.sumOf { it.totalCost }.takeIf { it > 0.0 } ?: (totalSalePrice * 0.45)
+      // In-memory atomic fallback with full recipe & inventory enforcement
+      val invByName = _inventory.value.associateBy { it.itemName.trim().lowercase() }
+      val requiredByKey = mutableMapOf<String, Double>()
+      val recipesByMenuId = _recipes.value.groupBy { it.menuItemId }
+      for (orderItem in items) {
+        val itemRecipes = recipesByMenuId[orderItem.menuItemId].orEmpty()
+        if (itemRecipes.isNotEmpty()) {
+          for (rec in itemRecipes) {
+            val key = rec.inventoryItemName.trim().lowercase()
+            requiredByKey[key] = (requiredByKey[key] ?: 0.0) + (rec.quantityNeeded * orderItem.quantity)
+          }
+        } else {
+          val fallbackKey = orderItem.name.trim().lowercase()
+          if (invByName.containsKey(fallbackKey)) {
+            requiredByKey[fallbackKey] = (requiredByKey[fallbackKey] ?: 0.0) + orderItem.quantity.toDouble()
+          }
+        }
+      }
+
+      for ((key, neededQty) in requiredByKey) {
+        val inv = invByName[key] ?: continue
+        if (inv.currentStock + 1e-6 < neededQty) {
+          return OrderPlacementResult.InsufficientStock(
+            itemName = inv.itemName,
+            required = neededQty,
+            available = inv.currentStock,
+            message = "ክምችት በቂ አይደለም: ${inv.itemName}! የሚያስፈልገው: $neededQty ${inv.unit}፣ በክምችት ያለው: ${inv.currentStock} ${inv.unit}። እባክዎ መጀመሪያ ክምችት ይሙሉ!"
+          )
+        }
+      }
+
+      var calculatedCogs = 0.0
+      val triggeredAlerts = mutableListOf<LowStockAlert>()
+      if (requiredByKey.isNotEmpty()) {
+        _inventory.update { list ->
+          list.map { inv ->
+            val neededQty = requiredByKey[inv.itemName.trim().lowercase()] ?: 0.0
+            if (neededQty > 0.0) {
+              calculatedCogs += neededQty * inv.unitCost
+              val newStock = (inv.currentStock - neededQty).coerceAtLeast(0.0)
+              if (newStock <= inv.lowStockThreshold) {
+                triggeredAlerts.add(
+                  LowStockAlert(
+                    itemName = inv.itemName,
+                    currentStock = newStock,
+                    threshold = inv.lowStockThreshold,
+                    unit = inv.unit
+                  )
+                )
+              }
+              inv.copy(currentStock = newStock)
+            } else inv
+          }
+        }
+      }
+
+      if (calculatedCogs <= 0.0) {
+        calculatedCogs = items.sumOf { it.totalCost }.takeIf { it > 0.0 } ?: (totalSalePrice * 0.45)
+      }
       val netProfit = (totalSalePrice - calculatedCogs).coerceAtLeast(0.0)
       val order = CafeOrder(
         id = uniqueId,
@@ -1710,14 +2079,47 @@ class CafeRepository {
         cogs = calculatedCogs,
         netProfit = netProfit
       )
+      _locallyDeductedOrderIds.add(order.id)
       _orders.update { listOf(order) + it }
+      _menuItems.update { list ->
+        list.map { menuItem ->
+          val orderedQty = menuQtyMap[menuItem.id] ?: 0
+          if (orderedQty > 0 && menuItem.trackStock) {
+            val remaining = (menuItem.stockQuantity - orderedQty).coerceAtLeast(0)
+            menuItem.copy(
+              stockQuantity = remaining,
+              isAvailable = if (remaining == 0) false else menuItem.isAvailable
+            )
+          } else {
+            menuItem
+          }
+        }
+      }
+      _tables.update { tableList ->
+        tableList.map { table ->
+          if (table.number == tableNumber && table.room == tableLocation) {
+            table.copy(
+              isOccupied = true,
+              assignedWaiter = waiterName,
+              activeOrderId = order.id
+            )
+          } else {
+            table
+          }
+        }
+      }
+      for (alert in triggeredAlerts) {
+        _dismissedLowStockNames.remove(alert.itemName)
+        _realtimeLowStockAlerts.tryEmit(alert)
+      }
+      refreshActiveLowStockAlerts()
       firebaseSync?.syncOrder(order)
       ensureServewareRecordForOrder(
         order = order,
         syncToCloud = true,
         expectedOverride = expectedServewareOverride
       )
-      return OrderPlacementResult.Success(order, emptyList())
+      return OrderPlacementResult.Success(order, triggeredAlerts)
     }
   }
 
@@ -1769,6 +2171,19 @@ class CafeRepository {
   }
 
   fun restockInventoryItem(name: String, addedAmount: Double) {
+    val cleanName = name.trim()
+    _inventory.update { list ->
+      list.map { item ->
+        if (item.itemName.equals(cleanName, ignoreCase = true)) {
+          val updated = (item.currentStock + addedAmount).coerceAtLeast(0.0)
+          if (updated > item.lowStockThreshold) {
+            _activeLowStockAlerts.update { alerts -> alerts.filterNot { it.itemName == item.itemName } }
+          }
+          item.copy(currentStock = updated)
+        } else item
+      }
+    }
+    refreshActiveLowStockAlerts()
     repoScope.launch {
       val inv = inventoryDao?.getInventoryItem(name)
       if (inv != null) {
@@ -1789,11 +2204,36 @@ class CafeRepository {
     threshold: Double,
     unit: String = "units"
   ) {
+    val trimmedNew = newName.trim()
+    val trimmedOld = oldName.trim()
+    val finalName = trimmedNew.ifBlank { trimmedOld }
+    val cleanUnit = unit.trim().ifBlank { "units" }
+    _inventory.update { list ->
+      val updatedItem = InventoryItem(
+        itemName = finalName,
+        currentStock = currentStock.coerceAtLeast(0.0),
+        unitCost = unitCost.coerceAtLeast(0.0),
+        lowStockThreshold = threshold.coerceAtLeast(0.0),
+        unit = cleanUnit
+      )
+      val filtered = list.filterNot { it.itemName.equals(trimmedOld, ignoreCase = true) || it.itemName.equals(finalName, ignoreCase = true) }
+      filtered + updatedItem
+    }
+    if (trimmedNew.isNotBlank() && trimmedNew != trimmedOld) {
+      _recipes.update { recs ->
+        recs.map { rec ->
+          if (rec.inventoryItemName.equals(trimmedOld, ignoreCase = true)) {
+            rec.copy(inventoryItemName = finalName)
+          } else rec
+        }
+      }
+      _activeLowStockAlerts.update { list -> list.filterNot { it.itemName == trimmedOld } }
+    } else if (currentStock > threshold) {
+      _activeLowStockAlerts.update { list -> list.filterNot { it.itemName == trimmedOld } }
+    }
+    refreshActiveLowStockAlerts()
     repoScope.launch {
-      val trimmedNew = newName.trim()
-      val trimmedOld = oldName.trim()
       if (trimmedNew.isNotBlank() && trimmedNew != trimmedOld) {
-        // Name changed: remove old primary key entry, insert new, update recipe references
         inventoryDao?.delete(trimmedOld)
         inventoryDao?.insertOrUpdate(
           InventoryEntity(
@@ -1801,11 +2241,10 @@ class CafeRepository {
             current_stock = currentStock,
             unit_cost = unitCost,
             low_stock_threshold = threshold,
-            unit = unit.trim()
+            unit = cleanUnit
           )
         )
         recipeDao?.updateIngredientName(trimmedOld, trimmedNew)
-        _activeLowStockAlerts.update { list -> list.filterNot { it.itemName == trimmedOld } }
       } else {
         inventoryDao?.insertOrUpdate(
           InventoryEntity(
@@ -1813,50 +2252,70 @@ class CafeRepository {
             current_stock = currentStock,
             unit_cost = unitCost,
             low_stock_threshold = threshold,
-            unit = unit.trim()
+            unit = cleanUnit
           )
         )
-        if (currentStock > threshold) {
-          _activeLowStockAlerts.update { list -> list.filterNot { it.itemName == trimmedOld } }
-        }
       }
     }
   }
 
   fun addInventoryItem(name: String, currentStock: Double, unitCost: Double, threshold: Double, unit: String = "units") {
+    val cleanName = name.trim()
+    val domainItem = InventoryItem(
+      itemName = cleanName,
+      currentStock = currentStock.coerceAtLeast(0.0),
+      unitCost = unitCost.coerceAtLeast(0.0),
+      lowStockThreshold = threshold.coerceAtLeast(0.0),
+      unit = unit.trim().ifBlank { "units" }
+    )
+    _inventory.update { list ->
+      val idx = list.indexOfFirst { it.itemName.equals(cleanName, ignoreCase = true) }
+      if (idx >= 0) list.toMutableList().apply { set(idx, domainItem) } else list + domainItem
+    }
+    refreshActiveLowStockAlerts()
     repoScope.launch {
       inventoryDao?.insertOrUpdate(
         InventoryEntity(
-          item_name = name,
-          current_stock = currentStock,
-          unit_cost = unitCost,
-          low_stock_threshold = threshold,
-          unit = unit
+          item_name = domainItem.itemName,
+          current_stock = domainItem.currentStock,
+          unit_cost = domainItem.unitCost,
+          low_stock_threshold = domainItem.lowStockThreshold,
+          unit = domainItem.unit
         )
       )
     }
   }
 
   fun deleteInventoryItem(name: String) {
+    _inventory.update { list -> list.filterNot { it.itemName.equals(name, ignoreCase = true) } }
+    _activeLowStockAlerts.update { list -> list.filterNot { it.itemName == name } }
     repoScope.launch {
       inventoryDao?.delete(name)
-      _activeLowStockAlerts.update { list -> list.filterNot { it.itemName == name } }
     }
   }
 
   fun addOrUpdateRecipe(menuItemId: String, ingredientName: String, quantityNeeded: Double) {
+    val newRec = RecipeItem(menuItemId = menuItemId, inventoryItemName = ingredientName.trim(), quantityNeeded = quantityNeeded.coerceAtLeast(0.0))
+    _recipes.update { list ->
+      list.filterNot { it.menuItemId == menuItemId && it.inventoryItemName.equals(ingredientName.trim(), ignoreCase = true) } + newRec
+    }
     repoScope.launch {
-      recipeDao?.insertRecipe(com.example.data.local.RecipeEntity(menuItemId, ingredientName, quantityNeeded))
-      val allRecs = recipeDao?.getAllRecipes() ?: emptyList()
-      _recipes.value = allRecs.map { it.toDomain() }
+      recipeDao?.insertRecipe(com.example.data.local.RecipeEntity(menuItemId, newRec.inventoryItemName, newRec.quantityNeeded))
+      recipeDao?.getAllRecipes()?.let { allRecs ->
+        _recipes.value = allRecs.map { it.toDomain() }
+      }
     }
   }
 
   fun removeRecipe(menuItemId: String, ingredientName: String) {
+    _recipes.update { list ->
+      list.filterNot { it.menuItemId == menuItemId && it.inventoryItemName.equals(ingredientName.trim(), ignoreCase = true) }
+    }
     repoScope.launch {
       recipeDao?.deleteRecipe(menuItemId, ingredientName)
-      val allRecs = recipeDao?.getAllRecipes() ?: emptyList()
-      _recipes.value = allRecs.map { it.toDomain() }
+      recipeDao?.getAllRecipes()?.let { allRecs ->
+        _recipes.value = allRecs.map { it.toDomain() }
+      }
     }
   }
 
@@ -2110,20 +2569,64 @@ class CafeRepository {
     }
   }
 
-  fun calculateShiftReconciliation(waiterName: String, customCountedCash: Double? = null): WaiterShiftReconciliation {
-    val cleanName = waiterName.takeWhile { it != '(' }.trim()
-    val waiterOrders = _orders.value.filter {
-      it.waiterName.equals(waiterName, ignoreCase = true) ||
-      it.waiterName.contains(cleanName, ignoreCase = true) ||
-      waiterName.contains(it.waiterName, ignoreCase = true)
+  private fun findShiftReconciliationForWaiterOnDate(
+    waiterName: String,
+    dateLabel: String = todayDateLabel()
+  ): WaiterShiftReconciliation? {
+    val targetId = buildReconciliationId(dateLabel, waiterName)
+    val byId = _shiftReconciliations.value[targetId]
+    if (byId != null && byId.dateLabel == dateLabel) return byId
+    return _shiftReconciliations.value.values.firstOrNull {
+      it.dateLabel == dateLabel && doesWaiterMatch(it.waiterName, waiterName)
+    }
+  }
+
+  private fun syncShiftReconciliationWithState(recon: WaiterShiftReconciliation) {
+    val service = firebaseSync
+    if (service == null) {
+      _shiftReconSyncStates.update { it + (recon.id to ShiftReconciliationSyncState.PENDING_RETRY) }
+      return
+    }
+    _shiftReconSyncStates.update { it + (recon.id to ShiftReconciliationSyncState.SYNCING) }
+    service.syncShiftReconciliation(recon) { resultState ->
+      _shiftReconSyncStates.update { it + (recon.id to resultState) }
+    }
+  }
+
+  fun retryShiftReconciliationSync(reconId: String) {
+    val recon = _shiftReconciliations.value[reconId] ?: return
+    syncShiftReconciliationWithState(recon)
+  }
+
+  fun retryPendingShiftReconciliations() {
+    val pendingIds = _shiftReconSyncStates.value
+      .filterValues { it == ShiftReconciliationSyncState.PENDING_RETRY || it == ShiftReconciliationSyncState.ERROR }
+      .keys
+      .toList()
+    pendingIds.forEach { reconId ->
+      _shiftReconciliations.value[reconId]?.let { recon ->
+        if (recon.isSubmitted) {
+          syncShiftReconciliationWithState(recon)
+        }
+      }
+    }
+  }
+
+  fun calculateShiftReconciliation(
+    waiterName: String,
+    customCountedCash: Double? = null,
+    dateLabel: String = todayDateLabel()
+  ): WaiterShiftReconciliation {
+    val waiterOrders = _orders.value.filter { order ->
+      isTimestampOnDate(order.timestamp, dateLabel) && doesWaiterMatch(order.waiterName, waiterName)
     }
 
     val paidOrders = waiterOrders.filter { it.paymentStatus == PaymentStatus.PAID }
     val unpaidOrders = waiterOrders.filter { it.paymentStatus != PaymentStatus.PAID }
 
-    val cashOrders = paidOrders.filter { it.paymentMethod == PaymentMethod.CASH }
-    val telebirrOrders = paidOrders.filter { it.paymentMethod == PaymentMethod.TELEBIRR }
-    val cbeOrders = paidOrders.filter { it.paymentMethod == PaymentMethod.CBE_BIRR }
+    val cashOrders = paidOrders.filter { effectivePaymentMethod(it) == PaymentMethod.CASH }
+    val telebirrOrders = paidOrders.filter { effectivePaymentMethod(it) == PaymentMethod.TELEBIRR }
+    val cbeOrders = paidOrders.filter { effectivePaymentMethod(it) == PaymentMethod.CBE_BIRR }
 
     val cashRev = cashOrders.sumOf { it.total }
     val telebirrRev = telebirrOrders.sumOf { it.total }
@@ -2132,14 +2635,14 @@ class CafeRepository {
     val takeawayFees = paidOrders.filter { it.isTakeaway }.sumOf { it.takeawayFee }
     val unpaidRev = unpaidOrders.sumOf { it.total }
 
-    val existing = _shiftReconciliations.value[waiterName]
-    val counted = customCountedCash ?: existing?.countedCash ?: cashRev
-    val todayLabel = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(java.util.Date())
+    val existing = findShiftReconciliationForWaiterOnDate(waiterName, dateLabel)
+    val counted = (customCountedCash ?: existing?.countedCash ?: cashRev).coerceAtLeast(0.0)
+    val canonicalId = existing?.id ?: buildReconciliationId(dateLabel, waiterName)
 
     return WaiterShiftReconciliation(
-      waiterId = waiterName,
+      waiterId = existing?.waiterId?.ifBlank { waiterName } ?: waiterName,
       waiterName = waiterName,
-      dateLabel = todayLabel,
+      dateLabel = dateLabel,
       totalOrders = waiterOrders.size,
       totalRevenue = totalRev,
       cashOrdersCount = cashOrders.size,
@@ -2156,7 +2659,7 @@ class CafeRepository {
       isSubmitted = existing?.isSubmitted ?: false,
       submittedTimestamp = existing?.submittedTimestamp,
       note = existing?.note ?: "",
-      id = existing?.id ?: buildReconciliationId(todayLabel, waiterName),
+      id = canonicalId,
       cashierVerified = existing?.cashierVerified ?: false,
       cashierVerifiedBy = existing?.cashierVerifiedBy,
       cashierVerifiedAt = existing?.cashierVerifiedAt,
@@ -2166,20 +2669,34 @@ class CafeRepository {
     )
   }
 
-  fun submitShiftReconciliation(reconciliation: WaiterShiftReconciliation) {
-    val updated = reconciliation.copy(
+  fun submitShiftReconciliation(reconciliation: WaiterShiftReconciliation): ShiftSubmitResult {
+    val targetDate = reconciliation.dateLabel.ifBlank { todayDateLabel() }
+    val canonical = calculateShiftReconciliation(
+      waiterName = reconciliation.waiterName,
+      customCountedCash = reconciliation.countedCash,
+      dateLabel = targetDate
+    )
+    if (canonical.unpaidOrdersCount > 0) {
+      return ShiftSubmitResult.BlockedUnpaidOrders(
+        unpaidCount = canonical.unpaidOrdersCount,
+        unpaidAmount = canonical.unpaidRevenue
+      )
+    }
+    val updated = canonical.copy(
       isSubmitted = true,
-      submittedTimestamp = System.currentTimeMillis()
+      submittedTimestamp = System.currentTimeMillis(),
+      note = reconciliation.note.trim()
     )
     _shiftReconciliations.update { map ->
-      map + (reconciliation.waiterName to updated)
+      map + (updated.id to updated)
     }
     shiftReconciliationDao?.let { dao ->
       repoScope.launch {
         dao.insertReconciliation(ShiftReconciliationEntity.fromDomainModel(updated))
       }
     }
-    firebaseSync?.syncShiftReconciliation(updated)
+    syncShiftReconciliationWithState(updated)
+    return ShiftSubmitResult.Submitted(updated)
   }
 
   fun verifyWaiterShiftByCashier(
@@ -2187,9 +2704,10 @@ class CafeRepository {
     cashierName: String,
     collectedCash: Double,
     verifiedDigitalAmount: Double,
-    note: String = ""
+    note: String = "",
+    dateLabel: String = todayDateLabel()
   ) {
-    val currentRecon = calculateShiftReconciliation(waiterName)
+    val currentRecon = calculateShiftReconciliation(waiterName = waiterName, dateLabel = dateLabel)
     val now = System.currentTimeMillis()
     val updated = currentRecon.copy(
       isSubmitted = true,
@@ -2202,23 +2720,39 @@ class CafeRepository {
       cashierNote = note.trim()
     )
     _shiftReconciliations.update { map ->
-      map + (waiterName to updated)
+      map + (updated.id to updated)
     }
     shiftReconciliationDao?.let { dao ->
       repoScope.launch {
         dao.insertReconciliation(ShiftReconciliationEntity.fromDomainModel(updated))
       }
     }
-    firebaseSync?.syncShiftReconciliation(updated)
+    syncShiftReconciliationWithState(updated)
   }
 
-  fun getAllWaitersShiftReconciliations(): List<WaiterShiftReconciliation> {
-    val allWaiterNames = linkedSetOf<String>()
-    _waiters.value.forEach { if (it.name.isNotBlank()) allWaiterNames.add(it.name) }
-    _orders.value.forEach { if (it.waiterName.isNotBlank()) allWaiterNames.add(it.waiterName) }
-    _shiftReconciliations.value.keys.forEach { if (it.isNotBlank()) allWaiterNames.add(it) }
-    return allWaiterNames
-      .map { calculateShiftReconciliation(it) }
+  fun getAllWaitersShiftReconciliations(dateLabel: String = todayDateLabel()): List<WaiterShiftReconciliation> {
+    val waiterByKey = linkedMapOf<String, String>()
+    fun registerName(name: String) {
+      val trimmed = name.trim()
+      if (trimmed.isEmpty()) return
+      val key = normalizeWaiterKey(trimmed)
+      if (key.isEmpty()) return
+      val existing = waiterByKey[key]
+      if (existing == null || trimmed.length < existing.length) {
+        waiterByKey[key] = trimmed
+      }
+    }
+
+    _waiters.value.forEach { registerName(it.name) }
+    _orders.value
+      .filter { isTimestampOnDate(it.timestamp, dateLabel) }
+      .forEach { registerName(it.waiterName) }
+    _shiftReconciliations.value.values
+      .filter { it.dateLabel == dateLabel }
+      .forEach { registerName(it.waiterName) }
+
+    return waiterByKey.values
+      .map { calculateShiftReconciliation(it, dateLabel = dateLabel) }
       .sortedWith(compareBy<WaiterShiftReconciliation> { it.cashierVerified }.thenByDescending { it.isSubmitted }.thenByDescending { it.totalRevenue })
   }
 
@@ -2625,6 +3159,25 @@ class CafeRepository {
       }
     }
     refreshActiveLowStockAlerts()
+  }
+
+  fun deleteMenuItem(itemId: String): MenuItem? {
+    var removedItem: MenuItem? = null
+    _menuItems.update { list ->
+      val target = list.find { it.id == itemId }
+      removedItem = target
+      list.filterNot { it.id == itemId }
+    }
+    removedItem?.let { deleted ->
+      _recipes.update { list -> list.filterNot { it.menuItemId == itemId } }
+      repoScope.launch {
+        recipeDao?.deleteRecipesForMenuItem(itemId)
+      }
+      _dismissedLowStockNames.remove(deleted.name)
+      _activeLowStockAlerts.update { list -> list.filterNot { it.itemName == deleted.name } }
+      refreshActiveLowStockAlerts()
+    }
+    return removedItem
   }
 
   fun updateMenuItemStock(itemId: String, newStock: Int) {

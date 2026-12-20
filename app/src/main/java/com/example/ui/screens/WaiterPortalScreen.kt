@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,18 +30,12 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.Backspace
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
@@ -98,8 +90,8 @@ import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.ui.unit.sp
 import com.example.model.CafeOrder
-import com.example.model.CafeTable
 import com.example.model.MenuItem
+import com.example.model.MenuItemStockAvailability
 import com.example.model.OrderItem
 import com.example.model.OrderPlacementResult
 import com.example.model.OrderStatus
@@ -108,7 +100,6 @@ import com.example.model.PaymentStatus
 import com.example.model.ServewareControlRecord
 import com.example.model.ServewareStatus
 import com.example.ui.theme.OrderStatusBadge
-import com.example.model.TableCleanliness
 import com.example.model.WaiterProfile
 import com.example.ui.CafeViewModel
 import com.example.ui.WaiterNavTab
@@ -156,7 +147,6 @@ fun WaiterPortalScreen(
   val selectedWaiter by viewModel.selectedWaiter.collectAsState()
   val currentTab by viewModel.currentWaiterTab.collectAsState()
   val waiters by viewModel.waiters.collectAsState()
-  val tables by viewModel.tables.collectAsState()
   val selectedRoom by viewModel.selectedRoom.collectAsState()
   val selectedTableNumber by viewModel.selectedTableNumber.collectAsState()
   val menuItems by viewModel.menuItems.collectAsState()
@@ -167,7 +157,6 @@ fun WaiterPortalScreen(
 
   val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
-  var authenticatingWaiter by remember { mutableStateOf<WaiterProfile?>(null) }
   var activePaymentOrder by remember { mutableStateOf<CafeOrder?>(null) }
   val currentUser by viewModel.currentUser.collectAsState()
   val activeWaiter = selectedWaiter
@@ -182,7 +171,7 @@ fun WaiterPortalScreen(
       name = currentUser.fullName.ifBlank { "Waiter (አስተናጋጅ)" },
       initial = currentUser.fullName.firstOrNull()?.toString() ?: "W",
       section = "ውስጥ",
-      pin = "1111",
+      pin = "",
       phone = ""
     )
 
@@ -193,16 +182,10 @@ fun WaiterPortalScreen(
   }
 
   BackHandler {
-    when {
-      authenticatingWaiter != null -> {
-        authenticatingWaiter = null
-      }
-      currentTab != WaiterNavTab.ORDER -> {
-        viewModel.setWaiterTab(WaiterNavTab.ORDER)
-      }
-      else -> {
-        onNavigateBack()
-      }
+    if (currentTab != WaiterNavTab.ORDER) {
+      viewModel.setWaiterTab(WaiterNavTab.ORDER)
+    } else {
+      onNavigateBack()
     }
   }
 
@@ -266,19 +249,6 @@ fun WaiterPortalScreen(
                     snackbarHostState.showSnackbar("✓ ትዕዛዝ #${order.orderNumber} ክፍያ ተፈጽሟል!")
                   } else {
                     snackbarHostState.showSnackbar("⚠️ ክፍያው በካሼር አልተረጋገጠም! መጀመሪያ ካሼሩ ማረጋገጥ አለበት።")
-                  }
-                }
-              },
-              onDeleteOrder = { order ->
-                val deleted = viewModel.deleteOrder(order.id)
-                scope.launch {
-                  val result = snackbarHostState.showSnackbar(
-                    message = "ትዕዛዝ #${order.orderNumber} (${if (order.isTakeaway) "Out" else "In"}) ተሰርዟል",
-                    actionLabel = "መልስ (UNDO)",
-                    duration = SnackbarDuration.Short
-                  )
-                  if (result == SnackbarResult.ActionPerformed && deleted != null) {
-                    viewModel.restoreOrder(deleted)
                   }
                 }
               },
@@ -385,1122 +355,6 @@ fun WaiterPortalScreen(
 }
 
 // -------------------------------------------------------------
-// SCREENSHOT 2: Who is taking orders?
-// -------------------------------------------------------------
-@Composable
-private fun WaiterClockInScreen(
-  waiters: List<WaiterProfile>,
-  onSelectWaiter: (WaiterProfile) -> Unit,
-  onBack: () -> Unit
-) {
-  AdaptiveContainer(modifier = Modifier.fillMaxSize()) { spec ->
-    Box(
-      modifier = Modifier.fillMaxSize(),
-      contentAlignment = Alignment.TopCenter
-    ) {
-      Column(
-        modifier = Modifier
-          .fillMaxSize()
-          .widthIn(max = 840.dp)
-          .padding(horizontal = 24.dp, vertical = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-      ) {
-        // Top Bar: Back button
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.Start,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Box(
-            modifier = Modifier
-              .size(48.dp)
-              .clip(CircleShape)
-              .background(HbWarmCream)
-              .border(1.dp, Color(0xFFDEC3A6), CircleShape)
-              .clickable { onBack() }
-              .testTag("waiter_clockin_back_button"),
-            contentAlignment = Alignment.Center
-          ) {
-            Icon(
-              imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-              contentDescription = "Back",
-              tint = HbDarkRoast,
-              modifier = Modifier.size(22.dp)
-            )
-          }
-        }
-
-        Spacer(modifier = Modifier.height(if (spec.isCompactHeight) 12.dp else 28.dp))
-
-        Box(
-          modifier = Modifier
-            .size(68.dp)
-            .clip(CircleShape)
-            .background(HbCaramel)
-            .border(2.dp, HbDarkRoast, CircleShape),
-          contentAlignment = Alignment.Center
-        ) {
-          Icon(
-            imageVector = Icons.Default.Badge,
-            contentDescription = "Staff Badge",
-            tint = HbFrothWhite,
-            modifier = Modifier.size(34.dp)
-          )
-        }
-
-        Spacer(modifier = Modifier.height(18.dp))
-
-        Text(
-          text = "ትዕዛዝ የሚቀበለው ማን ነው?",
-          color = HbDarkRoast,
-          fontSize = if (spec.isTabletOrWide) 32.sp else 28.sp,
-          fontWeight = FontWeight.ExtraBold,
-          textAlign = TextAlign.Center
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-          text = "የስራ ሰዓትዎን ለመጀመር የአስተናጋጅ መለያዎን ይምረጡ",
-          color = HbCaramel,
-          fontSize = 15.sp,
-          fontWeight = FontWeight.Normal,
-          textAlign = TextAlign.Center
-        )
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        if (spec.isTabletOrWide) {
-          LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 320.dp),
-            modifier = Modifier
-              .weight(1f)
-              .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-          ) {
-            items(waiters) { waiter ->
-              WaiterAccountCard(
-                waiter = waiter,
-                onClick = { onSelectWaiter(waiter) }
-              )
-            }
-          }
-        } else {
-          LazyColumn(
-            modifier = Modifier
-              .weight(1f)
-              .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-          ) {
-            items(waiters) { waiter ->
-              WaiterAccountCard(
-                waiter = waiter,
-                onClick = { onSelectWaiter(waiter) }
-              )
-            }
-          }
-        }
-
-        Text(
-          text = "ደህንነቱ የተጠበቀ የመግቢያ ስርዓት • ጋህዋ ካፌ (Gahwa Cafe)",
-          color = Color(0xFF7A4A2B),
-          fontSize = 13.sp,
-          fontWeight = FontWeight.Medium,
-          modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
-        )
-      }
-    }
-  }
-}
-
-@Composable
-private fun WaiterAccountCard(
-  waiter: WaiterProfile,
-  onClick: () -> Unit
-) {
-  val themeIndex = kotlin.math.abs(waiter.id.hashCode()) % 3
-  val cardBg = when (themeIndex) {
-    0 -> HbDarkRoast    // #5E2A12
-    1 -> HbCaramel      // #AF6332
-    else -> HbWarmCream // #F9E5CA
-  }
-  val nameColor = if (themeIndex == 2) HbDarkRoast else HbFrothWhite
-  val subColor = if (themeIndex == 2) Color(0xFF6E3E1F) else HbWarmCream
-  val avatarBg = if (themeIndex == 1) HbWarmCream else HbCaramel
-  val avatarTextColor = if (themeIndex == 1) HbDarkRoast else HbFrothWhite
-  val arrowBg = if (themeIndex == 1) HbWarmCream else HbCaramel
-  val arrowColor = if (themeIndex == 1) HbDarkRoast else HbFrothWhite
-  val cardBorder = when (themeIndex) {
-    0 -> Color(0xFF431D0C)
-    1 -> Color(0xFF8F471B)
-    else -> Color(0xFFDEC3A6)
-  }
-
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .clip(RoundedCornerShape(22.dp))
-      .background(cardBg)
-      .border(1.dp, cardBorder, RoundedCornerShape(22.dp))
-      .clickable { onClick() }
-      .padding(horizontal = 16.dp, vertical = 16.dp)
-      .testTag("waiter_account_${waiter.name.lowercase()}"),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.SpaceBetween
-  ) {
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-      // Clean solid circular avatar
-      Box(
-        modifier = Modifier
-          .size(48.dp)
-          .clip(CircleShape)
-          .background(avatarBg)
-          .border(1.5.dp, if (themeIndex == 1) HbDarkRoast else HbWarmCream, CircleShape),
-        contentAlignment = Alignment.Center
-      ) {
-        Text(
-          text = waiter.initial,
-          color = avatarTextColor,
-          fontSize = 20.sp,
-          fontWeight = FontWeight.Bold
-        )
-      }
-
-      Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text(
-            text = waiter.name,
-            color = nameColor,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold
-          )
-          Spacer(modifier = Modifier.width(8.dp))
-          Box(
-            modifier = Modifier
-              .clip(RoundedCornerShape(6.dp))
-              .background(if (themeIndex == 2) Color(0xFF6E3E1F).copy(alpha = 0.15f) else HbFrothWhite.copy(alpha = 0.22f))
-              .padding(horizontal = 7.dp, vertical = 2.dp)
-          ) {
-            Text(
-              text = waiter.section,
-              color = nameColor,
-              fontSize = 12.sp,
-              fontWeight = FontWeight.Bold
-            )
-          }
-          Spacer(modifier = Modifier.width(6.dp))
-          Icon(
-            imageVector = Icons.Default.Lock,
-            contentDescription = "Password Protected",
-            tint = nameColor,
-            modifier = Modifier.size(13.dp)
-          )
-        }
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-          text = "የተመደበው ቦታ: ${waiter.section} • ሚስጥር ቁጥር በማስገባት ይግቡ",
-          color = subColor,
-          fontSize = 12.sp,
-          fontWeight = FontWeight.Normal
-        )
-
-        // Honors / Star badges if awarded
-        if (waiter.isStarOfTheDay || waiter.isRecognized) {
-          Spacer(modifier = Modifier.height(5.dp))
-          Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            if (waiter.isStarOfTheDay) {
-              Box(
-                modifier = Modifier
-                  .clip(RoundedCornerShape(6.dp))
-                  .background(if (themeIndex == 2) Color(0xFFFDE68A) else Color(0xFFFEF3C7))
-                  .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(6.dp))
-                  .padding(horizontal = 6.dp, vertical = 2.dp)
-              ) {
-                val timeStr = waiter.formattedStarTime()
-                Text(
-                  text = "🎖️ የቀኑ ምርጥ" + (if (timeStr.isNotEmpty()) " • $timeStr" else ""),
-                  color = Color(0xFF78350F),
-                  fontSize = 10.5.sp,
-                  fontWeight = FontWeight.Bold
-                )
-              }
-            }
-            if (waiter.isRecognized) {
-              Box(
-                modifier = Modifier
-                  .clip(RoundedCornerShape(6.dp))
-                  .background(if (themeIndex == 2) Color(0xFFEDE9FE) else Color(0xFFEDE9FE))
-                  .border(1.dp, Color(0xFF8B5CF6), RoundedCornerShape(6.dp))
-                  .padding(horizontal = 6.dp, vertical = 2.dp)
-              ) {
-                val timeStr = waiter.formattedRecognizedTime()
-                Text(
-                  text = "⭐ ልዩ እውቅና" + (if (timeStr.isNotEmpty()) " • $timeStr" else ""),
-                  color = Color(0xFF4C1D95),
-                  fontSize = 10.5.sp,
-                  fontWeight = FontWeight.Bold
-                )
-              }
-            }
-          }
-        }
-      }
-    }
-
-    Box(
-      modifier = Modifier
-        .size(34.dp)
-        .clip(CircleShape)
-        .background(arrowBg),
-      contentAlignment = Alignment.Center
-    ) {
-      Icon(
-        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-        contentDescription = "Select",
-        tint = arrowColor,
-        modifier = Modifier.size(16.dp)
-      )
-    }
-  }
-}
-
-@Composable
-private fun WaiterPinDialog(
-  waiter: WaiterProfile,
-  onDismiss: () -> Unit,
-  onVerifyPin: (String) -> Boolean
-) {
-  var pin by remember { mutableStateOf("") }
-  var isError by remember { mutableStateOf(false) }
-
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    containerColor = GahwaDialogBg,
-    title = null,
-    text = {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .widthIn(max = 360.dp)
-          .verticalScroll(rememberScrollState())
-          .padding(top = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-      ) {
-        // Gold Avatar with Letter
-        Box(
-          modifier = Modifier
-            .size(56.dp)
-            .clip(CircleShape)
-            .background(GahwaGold),
-          contentAlignment = Alignment.Center
-        ) {
-          Text(
-            text = waiter.initial,
-            color = Color(0xFF1E120B),
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold
-          )
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Text(
-          text = "የአስተናጋጅ ማረጋገጫ",
-          color = GahwaGold,
-          fontSize = 12.sp,
-          fontWeight = FontWeight.Bold,
-          letterSpacing = 0.5.sp
-        )
-
-        Spacer(modifier = Modifier.height(3.dp))
-
-        Text(
-          text = "የ${waiter.name} ሚስጥር ቁጥር",
-          color = GahwaTextPrimary,
-          fontSize = 20.sp,
-          fontWeight = FontWeight.Bold
-        )
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Text(
-          text = "ስራ ለመጀመር ባለ 4 አሃዝ ሚስጥር ቁጥር ያስገቡ",
-          color = GahwaTextSecondary,
-          fontSize = 12.5.sp
-        )
-
-        Spacer(modifier = Modifier.height(18.dp))
-
-        // 4 PIN Dots
-        Row(
-          horizontalArrangement = Arrangement.spacedBy(14.dp),
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          for (i in 0 until 4) {
-            val isFilled = i < pin.length
-            Box(
-              modifier = Modifier
-                .size(18.dp)
-                .clip(CircleShape)
-                .background(
-                  if (isError) Color(0xFFEF4444)
-                  else if (isFilled) HbCaramel
-                  else Color(0xFFDEC3A6)
-                )
-                .border(
-                  width = 1.5.dp,
-                  color = if (isError) Color(0xFFEF4444) else if (isFilled) HbCaramel else Color(0xFFDEC3A6),
-                  shape = CircleShape
-                )
-            )
-          }
-        }
-
-        if (isError) {
-          Spacer(modifier = Modifier.height(8.dp))
-          Text(
-            text = "የተሳሳተ ሚስጥር ቁጥር። እንደገና ይሞክሩ።",
-            color = Color(0xFFEF4444),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium
-          )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Security badge
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(HbWarmCream)
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-          ) {
-            Icon(
-              imageVector = Icons.Default.Lock,
-              contentDescription = null,
-              tint = HbCaramel,
-              modifier = Modifier.size(12.dp)
-            )
-            Text(
-              text = "የተጠበቀ የመግቢያ ስርዓት",
-              color = HbDarkRoast,
-              fontSize = 11.5.sp,
-              fontWeight = FontWeight.Medium
-            )
-          }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Custom Numeric Keypad
-        NumericKeypad(
-          onDigitClick = { digit ->
-            if (pin.length < 4) {
-              val newPin = pin + digit
-              pin = newPin
-              isError = false
-              if (newPin.length == 4) {
-                val success = onVerifyPin(newPin)
-                if (!success) {
-                  isError = true
-                  pin = ""
-                }
-              }
-            }
-          },
-          onBackspaceClick = {
-            if (pin.isNotEmpty()) {
-              pin = pin.dropLast(1)
-              isError = false
-            }
-          },
-          onClearClick = {
-            pin = ""
-            isError = false
-          }
-        )
-      }
-    },
-    confirmButton = {},
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        modifier = Modifier.padding(bottom = 6.dp)
-      ) {
-        Text("ተመለስ", color = GahwaTextSecondary, fontSize = 14.sp)
-      }
-    },
-    shape = RoundedCornerShape(24.dp)
-  )
-}
-
-@Composable
-private fun NumericKeypad(
-  onDigitClick: (String) -> Unit,
-  onBackspaceClick: () -> Unit,
-  onClearClick: () -> Unit,
-  modifier: Modifier = Modifier
-) {
-  val rows = listOf(
-    listOf("1", "2", "3"),
-    listOf("4", "5", "6"),
-    listOf("7", "8", "9"),
-    listOf("C", "0", "⌫")
-  )
-
-  Column(
-    modifier = modifier.fillMaxWidth(),
-    verticalArrangement = Arrangement.spacedBy(8.dp),
-    horizontalAlignment = Alignment.CenterHorizontally
-  ) {
-    for (row in rows) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceEvenly
-      ) {
-        for (key in row) {
-          Box(
-            modifier = Modifier
-              .size(54.dp)
-              .clip(CircleShape)
-              .background(HbWarmCream)
-              .border(1.dp, Color(0xFFDEC3A6), CircleShape)
-              .clickable {
-                when (key) {
-                  "C" -> onClearClick()
-                  "⌫" -> onBackspaceClick()
-                  else -> onDigitClick(key)
-                }
-              },
-            contentAlignment = Alignment.Center
-          ) {
-            when (key) {
-              "⌫" -> Icon(
-                imageVector = Icons.AutoMirrored.Filled.Backspace,
-                contentDescription = "Backspace",
-                tint = HbDarkRoast,
-                modifier = Modifier.size(18.dp)
-              )
-              "C" -> Text(
-                text = "C",
-                color = HbCaramel,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold
-              )
-              else -> Text(
-                text = key,
-                color = HbDarkRoast,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold
-              )
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-// -------------------------------------------------------------
-// SCREENSHOT 1: Tables Floor Plan View
-// -------------------------------------------------------------
-@Composable
-private fun TablesFloorPlanView(
-  tables: List<CafeTable>,
-  orders: List<CafeOrder> = emptyList(),
-  selectedRoom: String,
-  selectedTableNumber: Int,
-  currentWaiter: WaiterProfile,
-  onSelectRoom: (String) -> Unit,
-  onSelectTable: (Int) -> Unit,
-  onProceedToOrder: () -> Unit,
-  onClearTable: (Int, String) -> Unit,
-  canClearTable: (Int, String) -> Boolean = { _, _ -> true },
-  onBack: () -> Unit
-) {
-  val roomTables = tables.filter { it.room == selectedRoom }.ifEmpty {
-    // Fallback tables 1 to 9 if empty
-    (1..9).map { CafeTable(id = "fb_$it", number = it, room = selectedRoom) }
-  }
-
-  val selectedTable = roomTables.find { it.number == selectedTableNumber }
-
-  AdaptiveContainer(modifier = Modifier.fillMaxSize()) { spec ->
-    Box(
-      modifier = Modifier.fillMaxSize(),
-      contentAlignment = Alignment.TopCenter
-    ) {
-      Column(
-        modifier = Modifier
-          .fillMaxSize()
-          .widthIn(max = 880.dp)
-          .padding(horizontal = if (spec.isTabletOrWide) 28.dp else 20.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-      ) {
-    // Top Bar with Return Arrow, Title, and Switch Waiter
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(top = 8.dp, bottom = 18.dp),
-      horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.CenterVertically
-    ) {
-      // Return Arrow Button
-      Box(
-        modifier = Modifier
-          .size(44.dp)
-          .clip(CircleShape)
-          .background(HbWarmCream)
-          .border(1.dp, Color(0xFFDEC3A6), CircleShape)
-          .clickable { onBack() }
-          .testTag("tables_back_button"),
-        contentAlignment = Alignment.Center
-      ) {
-        Icon(
-          imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-          contentDescription = "Return",
-          tint = HbDarkRoast,
-          modifier = Modifier.size(20.dp)
-        )
-      }
-
-      // Center Title with Sparkle
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
-      ) {
-        Box(
-          modifier = Modifier
-            .size(34.dp)
-            .clip(CircleShape)
-            .background(HbWarmCream)
-            .border(1.dp, Color(0xFFDEC3A6), CircleShape),
-          contentAlignment = Alignment.Center
-        ) {
-          Icon(
-            imageVector = Icons.Default.AutoAwesome,
-            contentDescription = "Sparkle",
-            tint = HbCaramel,
-            modifier = Modifier.size(17.dp)
-          )
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-          text = "ጠረጴዛዎች",
-          color = HbDarkRoast,
-          fontSize = 24.sp,
-          fontWeight = FontWeight.Bold
-        )
-      }
-
-      // Right action: Switch Waiter / Logout Button
-      Box(
-        modifier = Modifier
-          .size(44.dp)
-          .clip(CircleShape)
-          .background(HbWarmCream)
-          .border(1.dp, Color(0xFFDEC3A6), CircleShape)
-          .clickable { onBack() }
-          .testTag("tables_switch_waiter_button"),
-        contentAlignment = Alignment.Center
-      ) {
-        Icon(
-          imageVector = Icons.AutoMirrored.Filled.Logout,
-          contentDescription = "Switch Waiter",
-          tint = HbCaramel,
-          modifier = Modifier.size(18.dp)
-        )
-      }
-    }
-
-    var showHonorsDialog by remember { mutableStateOf(false) }
-
-    // Prominent Honors / Recognition Banner for the current waiter
-    if (currentWaiter.isStarOfTheDay || currentWaiter.isRecognized) {
-      Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-          containerColor = if (currentWaiter.isStarOfTheDay) Color(0xFFFEF3C7) else Color(0xFFEDE9FE)
-        ),
-        border = BorderStroke(
-          1.5.dp,
-          if (currentWaiter.isStarOfTheDay) Color(0xFFF59E0B) else Color(0xFF8B5CF6)
-        ),
-        modifier = Modifier
-          .fillMaxWidth()
-          .clickable { showHonorsDialog = true }
-          .padding(bottom = 12.dp)
-          .testTag("waiter_honors_banner")
-      ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              modifier = Modifier.weight(1f)
-            ) {
-              Text(
-                text = if (currentWaiter.isStarOfTheDay) "🎖️" else "⭐",
-                fontSize = 22.sp
-              )
-              Column {
-                Text(
-                  text = if (currentWaiter.isStarOfTheDay) "እንኳን ደስ አለዎት! የቀኑ ምርጥ አስተናጋጅ (Star of the Day)!"
-                  else "የስራ አስኪያጅ ልዩ እውቅና (Manager Recognition)!",
-                  color = if (currentWaiter.isStarOfTheDay) Color(0xFF78350F) else Color(0xFF4C1D95),
-                  fontSize = 13.sp,
-                  fontWeight = FontWeight.Bold
-                )
-                val awardTime = if (currentWaiter.isStarOfTheDay) currentWaiter.formattedStarTime() else currentWaiter.formattedRecognizedTime()
-                if (awardTime.isNotEmpty()) {
-                  Text(
-                    text = "የተሰጠበት ሰዓት: $awardTime",
-                    color = if (currentWaiter.isStarOfTheDay) Color(0xFF92400E) else Color(0xFF6D28D9),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                  )
-                }
-              }
-            }
-
-            Box(
-              modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (currentWaiter.isStarOfTheDay) Color(0xFFF59E0B) else Color(0xFF7C3AED))
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-              Text(
-                text = "ዝርዝር እይ",
-                color = Color.White,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
-              )
-            }
-          }
-
-          if (currentWaiter.isRecognized && !currentWaiter.recognitionNote.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-              text = "💬 የምስጋና መልእክት: \"${currentWaiter.recognitionNote}\"",
-              color = Color(0xFF5B21B6),
-              fontSize = 11.5.sp,
-              fontWeight = FontWeight.SemiBold
-            )
-          }
-        }
-      }
-    }
-
-    if (showHonorsDialog) {
-      HonorsAndRecognitionDialog(
-        waiter = currentWaiter,
-        onDismiss = { showHonorsDialog = false }
-      )
-    }
-
-    // Room Filter Pill Segmented Control
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .clip(RoundedCornerShape(32.dp))
-        .background(HbWarmCream)
-        .border(1.dp, Color(0xFFDEC3A6), RoundedCornerShape(32.dp))
-        .padding(4.dp),
-      horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-      val isMain = (selectedRoom == "Main room")
-      // Main room pill
-      Box(
-        modifier = Modifier
-          .weight(1f)
-          .clip(RoundedCornerShape(28.dp))
-          .background(if (isMain) HbCaramel else Color.Transparent)
-          .clickable { onSelectRoom("Main room") }
-          .padding(vertical = 12.dp),
-        contentAlignment = Alignment.Center
-      ) {
-        Text(
-          text = "ውስጥ (ዋና አዳራሽ)",
-          color = if (isMain) HbFrothWhite else HbDarkRoast,
-          fontSize = 15.sp,
-          fontWeight = if (isMain) FontWeight.Bold else FontWeight.Medium
-        )
-      }
-
-      // Open Space pill
-      val isOpen = (selectedRoom == "Open Space")
-      Box(
-        modifier = Modifier
-          .weight(1f)
-          .clip(RoundedCornerShape(28.dp))
-          .background(if (isOpen) HbCaramel else Color.Transparent)
-          .clickable { onSelectRoom("Open Space") }
-          .padding(vertical = 12.dp),
-        contentAlignment = Alignment.Center
-      ) {
-        Text(
-          text = "ውጪ (ክፍት ቦታ)",
-          color = if (isOpen) HbFrothWhite else HbDarkRoast,
-          fontSize = 15.sp,
-          fontWeight = if (isOpen) FontWeight.Bold else FontWeight.Medium
-        )
-      }
-    }
-
-    Spacer(modifier = Modifier.height(20.dp))
-
-    // Adaptive Table Grid (3 on phone, adaptive 135.dp cells on tablet)
-    LazyVerticalGrid(
-      columns = if (spec.isTabletOrWide) GridCells.Adaptive(minSize = 135.dp) else GridCells.Fixed(3),
-      modifier = Modifier
-        .fillMaxWidth()
-        .weight(1f),
-      horizontalArrangement = Arrangement.spacedBy(14.dp),
-      verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-      items(roomTables) { table ->
-        val isSelected = (table.number == selectedTableNumber)
-        TableGridCard(
-          table = table,
-          isSelected = isSelected,
-          currentWaiter = currentWaiter,
-          onClick = { onSelectTable(table.number) }
-        )
-      }
-    }
-
-    Spacer(modifier = Modifier.height(14.dp))
-
-    // Table Action Section
-    val isNeedsCleaning = (selectedTable?.cleanliness == TableCleanliness.NEEDS_CLEANING)
-    val isOccupied = (selectedTable?.isOccupied == true)
-
-    if (isNeedsCleaning) {
-      Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-      ) {
-        // Prominent Clear & Clean Table Button
-        Button(
-          onClick = { onClearTable(selectedTableNumber, selectedRoom) },
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(54.dp)
-            .testTag("clear_table_button"),
-          colors = ButtonDefaults.buttonColors(
-            containerColor = Color(0xFF15803D), // Green
-            contentColor = HbFrothWhite
-          ),
-          shape = RoundedCornerShape(30.dp)
-        ) {
-          Icon(
-            imageVector = Icons.Default.CleaningServices,
-            contentDescription = "Clean Table",
-            modifier = Modifier.size(20.dp)
-          )
-          Spacer(modifier = Modifier.width(8.dp))
-          Text(
-            text = "ጠረጴዛ $selectedTableNumber አጽዳና አዘጋጅ (Clear & Clean)",
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold
-          )
-        }
-
-        // Secondary Order Button
-        Button(
-          onClick = onProceedToOrder,
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .testTag("select_table_order_button"),
-          colors = ButtonDefaults.buttonColors(
-            containerColor = HbCaramel,
-            contentColor = HbFrothWhite
-          ),
-          shape = RoundedCornerShape(30.dp)
-        ) {
-          Text(
-            text = "አዲስ ትዕዛዝ መዝግብ (Take New Order)",
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold
-          )
-        }
-      }
-    } else if (isOccupied) {
-      val isClearable = canClearTable(selectedTableNumber, selectedRoom)
-      val tableActiveOrder = orders.firstOrNull {
-        it.tableNumber == selectedTableNumber &&
-        it.paymentStatus != PaymentStatus.PAID
-      }
-
-      if (tableActiveOrder != null && tableActiveOrder.cashierVerified) {
-        Card(
-          shape = RoundedCornerShape(12.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = Color(0xFFDCFCE7)
-          ),
-          border = BorderStroke(1.dp, Color(0xFF86EFAC)),
-          modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-          ) {
-            Icon(
-              imageVector = Icons.Default.CheckCircle,
-              contentDescription = null,
-              tint = Color(0xFF15803D),
-              modifier = Modifier.size(18.dp)
-            )
-            Text(
-              text = "✓ ትዕዛዙ በካሼር ተረጋግጦ ወደ ኩሽና ተልኳል",
-              color = Color(0xFF15803D),
-              fontSize = 11.5.sp,
-              fontWeight = FontWeight.Bold
-            )
-          }
-        }
-      }
-
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-      ) {
-        Button(
-          onClick = { onClearTable(selectedTableNumber, selectedRoom) },
-          modifier = Modifier
-            .weight(1f)
-            .height(54.dp)
-            .testTag("clear_table_button"),
-          colors = ButtonDefaults.buttonColors(
-            containerColor = Color(0xFF15803D),
-            contentColor = HbFrothWhite
-          ),
-          shape = RoundedCornerShape(30.dp)
-        ) {
-          Icon(
-            imageVector = Icons.Default.CleaningServices,
-            contentDescription = "Clear Table",
-            modifier = Modifier.size(18.dp)
-          )
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text = "ጠረጴዛ አስለቅቅ",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold
-          )
-        }
-
-        Button(
-          onClick = onProceedToOrder,
-          modifier = Modifier
-            .weight(1.3f)
-            .height(54.dp)
-            .testTag("select_table_order_button"),
-          colors = ButtonDefaults.buttonColors(
-            containerColor = HbCaramel,
-            contentColor = HbFrothWhite
-          ),
-          shape = RoundedCornerShape(30.dp)
-        ) {
-          Text(
-            text = "ትዕዛዝ ጨምር",
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold
-          )
-          Spacer(modifier = Modifier.width(6.dp))
-          Icon(
-            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-            contentDescription = "Order",
-            modifier = Modifier.size(18.dp)
-          )
-        }
-      }
-    } else {
-      // Big Bottom Button: "Select Table 3 & Order ->"
-      Button(
-        onClick = onProceedToOrder,
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(58.dp)
-          .testTag("select_table_order_button"),
-        colors = ButtonDefaults.buttonColors(
-          containerColor = HbCaramel,
-          contentColor = HbFrothWhite
-        ),
-        shape = RoundedCornerShape(30.dp)
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.Center
-        ) {
-          Text(
-            text = "ጠረጴዛ $selectedTableNumber ይምረጡና ትዕዛዝ ይመዝግቡ",
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold
-          )
-          Spacer(modifier = Modifier.width(8.dp))
-          Icon(
-            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-            contentDescription = "Order",
-            modifier = Modifier.size(18.dp)
-          )
-        }
-      }
-    }
-
-    Spacer(modifier = Modifier.height(12.dp))
-      }
-    }
-  }
-}
-
-@Composable
-private fun TableGridCard(
-  table: CafeTable,
-  isSelected: Boolean,
-  currentWaiter: WaiterProfile,
-  onClick: () -> Unit
-) {
-  val isNeedsCleaning = (table.cleanliness == TableCleanliness.NEEDS_CLEANING)
-  val cardBg by animateColorAsState(
-    targetValue = when {
-      isSelected -> HbDarkRoast                     // #5E2A12 - Selected table card
-      isNeedsCleaning -> Color(0xFFFEF3C7)           // Amber/Gold - Needs Cleaning
-      table.isOccupied -> HbCaramel                 // #AF6332 - Occupied table card
-      else -> HbWarmCream                           // #F9E5CA - Available table card
-    },
-    label = "table_card_bg"
-  )
-
-  val numberColor = when {
-    isSelected || table.isOccupied -> HbFrothWhite
-    isNeedsCleaning -> Color(0xFFB45309)
-    else -> HbDarkRoast
-  }
-  val waiterLabel = when {
-    isSelected -> "አስተናጋጅ: ${table.assignedWaiter ?: currentWaiter.name}"
-    isNeedsCleaning -> "ጽዳት ይፈልጋል"
-    table.isOccupied && table.assignedWaiter != null -> "አስተናጋጅ: ${table.assignedWaiter}"
-    else -> null
-  }
-
-  Box(
-    modifier = Modifier
-      .aspectRatio(0.92f)
-      .clip(RoundedCornerShape(20.dp))
-      .background(cardBg)
-      .border(
-        width = if (isSelected) 2.dp else 1.dp,
-        color = if (isSelected) HbFrothWhite else Color(0xFFDEC3A6),
-        shape = RoundedCornerShape(20.dp)
-      )
-      .clickable { onClick() }
-      .padding(8.dp)
-      .testTag("table_card_${table.number}")
-  ) {
-    // If occupied and not selected, show indicator dot in top right (Screenshot 1: Table 7)
-    if (table.isOccupied && !isSelected) {
-      Box(
-        modifier = Modifier
-          .align(Alignment.TopEnd)
-          .padding(4.dp)
-          .size(10.dp)
-          .clip(CircleShape)
-          .background(HbCaramel)
-      )
-    }
-
-    Column(
-      modifier = Modifier.fillMaxSize(),
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.SpaceBetween
-    ) {
-      // Top place settings dash indicator
-      Row(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.padding(top = 4.dp)
-      ) {
-        Box(
-          modifier = Modifier
-            .width(14.dp)
-            .height(3.dp)
-            .clip(RoundedCornerShape(2.dp))
-            .background(if (isSelected) HbFrothWhite else Color(0xFFDEC3A6))
-        )
-        Box(
-          modifier = Modifier
-            .width(14.dp)
-            .height(3.dp)
-            .clip(RoundedCornerShape(2.dp))
-            .background(if (isSelected) HbFrothWhite else Color(0xFFDEC3A6))
-        )
-      }
-
-      // Center: Table Number & Optional Waiter
-      Column(
-        horizontalAlignment = Alignment.CenterHorizontally
-      ) {
-        Text(
-          text = "${table.number}",
-          color = numberColor,
-          fontSize = 30.sp,
-          fontWeight = FontWeight.Bold
-        )
-
-        if (waiterLabel != null) {
-          Text(
-            text = waiterLabel,
-            color = if (isSelected) HbFrothWhite else HbCaramel,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-          )
-        }
-      }
-
-      // Bottom place settings dash indicator
-      Row(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.padding(bottom = 4.dp)
-      ) {
-        Box(
-          modifier = Modifier
-            .width(14.dp)
-            .height(3.dp)
-            .clip(RoundedCornerShape(2.dp))
-            .background(if (isSelected) HbFrothWhite else Color(0xFFDEC3A6))
-        )
-        Box(
-          modifier = Modifier
-            .width(14.dp)
-            .height(3.dp)
-            .clip(RoundedCornerShape(2.dp))
-            .background(if (isSelected) HbFrothWhite else Color(0xFFDEC3A6))
-        )
-      }
-    }
-  }
-}
-
-// -------------------------------------------------------------
 // Waiter Order Taking View
 // -------------------------------------------------------------
 @Composable
@@ -1534,6 +388,7 @@ private fun WaiterOrderTakingView(
   val isTakeaway by viewModel.isTakeaway.collectAsState()
   val itemPackaging by viewModel.itemPackaging.collectAsState()
   val customCartDishes by viewModel.customCartDishes.collectAsState()
+  val menuAvailability by viewModel.menuAvailability.collectAsState()
   val totalPackagedCount = if (isTakeaway) itemPackaging.values.sum() else 0
   val takeawayFee = if (isTakeaway) totalPackagedCount * com.example.model.TAKEAWAY_DRINK_FEE_RATE else 0.0
   val finalTotal = totalCartPrice + takeawayFee
@@ -1895,9 +750,11 @@ private fun WaiterOrderTakingView(
             items(filteredItems, key = { it.id }) { item ->
               val qty = cart[item.id] ?: 0
               val pkgQty = itemPackaging[item.id] ?: 0
+              val availability = menuAvailability[item.id]
               OrderItemCard(
                 item = item,
                 quantity = qty,
+                availability = availability,
                 isTakeaway = isTakeaway,
                 packagedQuantity = pkgQty,
                 onAdd = {
@@ -2061,12 +918,13 @@ private fun WaiterOrderTakingView(
                             fontSize = 13.sp,
                             modifier = Modifier.padding(horizontal = 3.dp)
                           )
+                          val ticketCanAdd = menuAvailability[item.id]?.let { it.isAvailable && it.maxAddableQty > 0 } ?: true
                           Box(
                             modifier = Modifier
                               .size(30.dp)
                               .clip(CircleShape)
-                              .background(HbCaramel)
-                              .clickable {
+                              .background(if (ticketCanAdd) HbCaramel else Color(0xFFDEC3A6))
+                              .clickable(enabled = ticketCanAdd) {
                                 if (isTakeaway) itemPromptPackaging = item
                                 else viewModel.addItemToCart(item.id)
                               },
@@ -2183,9 +1041,11 @@ private fun WaiterOrderTakingView(
             items(filteredItems, key = { it.id }) { item ->
               val qty = cart[item.id] ?: 0
               val pkgQty = itemPackaging[item.id] ?: 0
+              val availability = menuAvailability[item.id]
               OrderItemCard(
                 item = item,
                 quantity = qty,
+                availability = availability,
                 isTakeaway = isTakeaway,
                 packagedQuantity = pkgQty,
                 onAdd = {
@@ -2212,9 +1072,11 @@ private fun WaiterOrderTakingView(
             items(filteredItems) { item ->
               val qty = cart[item.id] ?: 0
               val pkgQty = itemPackaging[item.id] ?: 0
+              val availability = menuAvailability[item.id]
               OrderItemCard(
                 item = item,
                 quantity = qty,
+                availability = availability,
                 isTakeaway = isTakeaway,
                 packagedQuantity = pkgQty,
                 onAdd = {
@@ -2450,6 +1312,7 @@ private fun CartSharedDishSelector(
 private fun OrderItemCard(
   item: MenuItem,
   quantity: Int,
+  availability: MenuItemStockAvailability? = null,
   isTakeaway: Boolean = false,
   packagedQuantity: Int = 0,
   onAdd: () -> Unit,
@@ -2469,6 +1332,13 @@ private fun OrderItemCard(
   )
 
   val canSwipe = quantity > 0
+  val isRecipeOrStockBlocked = availability != null && (!availability.isAvailable || availability.maxAddableQty <= 0)
+  val canAddMore = if (availability != null) {
+    availability.isAvailable && availability.maxAddableQty > 0
+  } else {
+    val isItemOutOfStock = !item.isAvailable || (item.trackStock && item.isOutOfStock)
+    !isItemOutOfStock && (!item.trackStock || quantity < item.stockQuantity)
+  }
 
   SwipeToDismissBox(
     state = dismissState,
@@ -2560,7 +1430,16 @@ private fun OrderItemCard(
           fontSize = 12.sp,
           fontWeight = FontWeight.Medium
         )
-        if (item.trackStock) {
+        if (isRecipeOrStockBlocked) {
+          Text(
+            text = availability?.blockingReason ?: "ክምችት ወይም ግብዓት አልቋል (Out of stock)",
+            color = Color(0xFFDC2626),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+          )
+        } else if (item.trackStock) {
           if (item.isOutOfStock || !item.isAvailable) {
             Text(
               text = "ክምችት አልቋል (Out of stock)",
@@ -2570,7 +1449,7 @@ private fun OrderItemCard(
             )
           } else if (item.isLowStock) {
             Text(
-              text = "ቀሪ: ${item.stockQuantity} ብቻ (Low stock)",
+              text = "ዝቅተኛ ክምችት (Low stock)",
               color = Color(0xFFD97706),
               fontSize = 11.sp,
               fontWeight = FontWeight.Medium
@@ -2598,9 +1477,6 @@ private fun OrderItemCard(
       }
 
       // Quantity controls
-      val isItemOutOfStock = item.trackStock && (item.isOutOfStock || !item.isAvailable)
-      val canAddMore = !isItemOutOfStock && (!item.trackStock || quantity < item.stockQuantity)
-
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2678,7 +1554,6 @@ private fun WaiterOrdersQueueView(
   currentWaiter: WaiterProfile,
   onProcessPayment: (CafeOrder) -> Unit,
   onMarkPaidAndClearTable: (CafeOrder) -> Unit,
-  onDeleteOrder: (CafeOrder) -> Unit,
   onBack: () -> Unit
 ) {
   var filterTab by remember { mutableStateOf("ሁሉም") }
@@ -2831,11 +1706,12 @@ private fun WaiterOrdersQueueView(
           item(span = { GridItemSpan(maxLineSpan) }) {
             Card(
               shape = RoundedCornerShape(12.dp),
-              colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF2F2)),
-              border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+              colors = CardDefaults.cardColors(containerColor = GahwaAmberBg),
+              border = BorderStroke(1.dp, GahwaAmberBorder),
               modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 2.dp)
+                .testTag("waiter_cashier_only_delete_notice")
             ) {
               Row(
                 modifier = Modifier
@@ -2845,14 +1721,14 @@ private fun WaiterOrdersQueueView(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
               ) {
                 Icon(
-                  imageVector = Icons.Default.Delete,
+                  imageVector = Icons.Default.Lock,
                   contentDescription = null,
-                  tint = Color(0xFFDC2626),
+                  tint = GahwaAmberText,
                   modifier = Modifier.size(16.dp)
                 )
                 Text(
-                  text = "👈 ያልተከፈለ ትዕዛዝ ለመሰረዝ ወደ ግራ ያንሸራትቱ (Swipe left to delete)",
-                  color = Color(0xFF991B1B),
+                  text = "ትዕዛዝ መሰረዝ የሚችለው ካሼር ብቻ ነው (Only Cashier can delete orders)",
+                  color = GahwaAmberText,
                   fontSize = 11.5.sp,
                   fontWeight = FontWeight.SemiBold
                 )
@@ -2861,69 +1737,7 @@ private fun WaiterOrdersQueueView(
           }
 
           items(filteredOrders, key = { it.id }) { order ->
-          val isPaid = (order.paymentStatus == PaymentStatus.PAID)
-          val dismissState = rememberSwipeToDismissBoxState(
-            confirmValueChange = { dismissValue ->
-              if (!isPaid && dismissValue == SwipeToDismissBoxValue.EndToStart) {
-                onDeleteOrder(order)
-                true
-              } else {
-                false
-              }
-            }
-          )
-
-          SwipeToDismissBox(
-            state = dismissState,
-            enableDismissFromStartToEnd = false,
-            enableDismissFromEndToStart = !isPaid,
-            modifier = Modifier.clip(RoundedCornerShape(16.dp)),
-            backgroundContent = {
-              val direction = dismissState.dismissDirection
-              if (direction == SwipeToDismissBoxValue.EndToStart && !isPaid) {
-                Box(
-                  modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFFDC2626))
-                    .padding(end = 24.dp),
-                  contentAlignment = Alignment.CenterEnd
-                ) {
-                  Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                  ) {
-                    Column(horizontalAlignment = Alignment.End) {
-                      Text(
-                        text = "ሰርዝ (Delete)",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                      )
-                      Text(
-                        text = "ትዕዛዝ #${order.orderNumber} ይሰረዛል",
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 11.sp
-                      )
-                    }
-                    Box(
-                      modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.25f)),
-                      contentAlignment = Alignment.Center
-                    ) {
-                      Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "Delete",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                      )
-                    }
-                  }
-                }
-              }
-            }
-          ) {
+            val isPaid = (order.paymentStatus == PaymentStatus.PAID)
             Card(
               shape = RoundedCornerShape(16.dp),
               colors = CardDefaults.cardColors(containerColor = HbWarmCream),
@@ -3140,13 +1954,12 @@ private fun WaiterOrdersQueueView(
               )
             }
           }
-        }
-        }
+            }
+          }
         }
       }
     }
   }
-}
 }
 
 // -------------------------------------------------------------
@@ -3539,227 +2352,4 @@ private fun ScaffoldWithWaiterNav(
   }
 }
 
-// -------------------------------------------------------------
-// Honors & Recognition Dialog for Waiters
-// -------------------------------------------------------------
-@Composable
-private fun HonorsAndRecognitionDialog(
-  waiter: WaiterProfile,
-  onDismiss: () -> Unit
-) {
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    containerColor = GahwaDialogBg,
-    title = {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-          modifier = Modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .background(GahwaGold),
-          contentAlignment = Alignment.Center
-        ) {
-          Text(text = "🏆", fontSize = 20.sp)
-        }
-        Spacer(modifier = Modifier.width(10.dp))
-        Column {
-          Text(
-            text = "የአስተናጋጅ የክብር ማዕረግ እና እውቅና",
-            color = HbDarkRoast,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold
-          )
-          Text(
-            text = "${waiter.name} (${waiter.section})",
-            color = HbCaramel,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium
-          )
-        }
-      }
-    },
-    text = {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-      ) {
-        // Shift summary pill
-        Card(
-          shape = RoundedCornerShape(12.dp),
-          colors = CardDefaults.cardColors(containerColor = HbWarmCream),
-          border = BorderStroke(1.dp, Color(0xFFDEC3A6)),
-          modifier = Modifier.fillMaxWidth()
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Column {
-              Text(text = "የዛሬ የስራ አፈጻጸም", color = HbCaramel, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-              Text(text = "${waiter.ordersServedToday} የተጠናቀቁ ትዕዛዞች", color = HbDarkRoast, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            }
-            Column(horizontalAlignment = Alignment.End) {
-              Text(text = "የተሰበሰበ ገቢ", color = HbCaramel, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-              Text(text = "${waiter.revenueGenerated.toInt()} ETB", color = GahwaGold, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
-            }
-          }
-        }
 
-        // 1. Star of the Day Card
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = if (waiter.isStarOfTheDay) Color(0xFFFEF3C7) else HbWarmCream
-          ),
-          border = BorderStroke(
-            1.5.dp,
-            if (waiter.isStarOfTheDay) Color(0xFFF59E0B) else Color(0xFFDEC3A6)
-          ),
-          modifier = Modifier.fillMaxWidth()
-        ) {
-          Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(text = "🎖️", fontSize = 18.sp)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                  text = "የቀኑ ምርጥ አስተናጋጅ (Star of the Day)",
-                  color = if (waiter.isStarOfTheDay) Color(0xFF78350F) else HbDarkRoast,
-                  fontSize = 13.sp,
-                  fontWeight = FontWeight.Bold
-                )
-              }
-              Box(
-                modifier = Modifier
-                  .clip(RoundedCornerShape(6.dp))
-                  .background(if (waiter.isStarOfTheDay) Color(0xFFF59E0B) else Color(0xFFDEC3A6))
-                  .padding(horizontal = 6.dp, vertical = 2.dp)
-              ) {
-                Text(
-                  text = if (waiter.isStarOfTheDay) "ንቁ (Active) ✓" else "አልተመረጠም",
-                  color = if (waiter.isStarOfTheDay) Color.White else HbDarkRoast,
-                  fontSize = 10.sp,
-                  fontWeight = FontWeight.Bold
-                )
-              }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            if (waiter.isStarOfTheDay) {
-              val starTime = waiter.formattedStarTime()
-              Text(
-                text = "የተሸለመበት ሰዓት: ${if (starTime.isNotEmpty()) starTime else "ዛሬ"}",
-                color = Color(0xFF92400E),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-              )
-              Spacer(modifier = Modifier.height(2.dp))
-              Text(
-                text = "በዛሬው ዕለት የላቀ የደንበኞች አያያዝ፣ ቅልጥፍና እና ታማኝነት በማሳየታቸው የቀኑ ኮከብ ሆነው ተሸልመዋል!",
-                color = Color(0xFF78350F),
-                fontSize = 11.5.sp
-              )
-            } else {
-              Text(
-                text = "እስካሁን ለዛሬ የቀኑ ኮከብ አልተመረጠም። በትጋት በመስራት እና ደንበኞችን በቅልጥፍና በማስተናገድ የቀኑ ኮከብ ይሁኑ!",
-                color = HbCaramel,
-                fontSize = 11.5.sp
-              )
-            }
-          }
-        }
-
-        // 2. Manager Recognition Card
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(
-            containerColor = if (waiter.isRecognized) Color(0xFFEDE9FE) else HbWarmCream
-          ),
-          border = BorderStroke(
-            1.5.dp,
-            if (waiter.isRecognized) Color(0xFF8B5CF6) else Color(0xFFDEC3A6)
-          ),
-          modifier = Modifier.fillMaxWidth()
-        ) {
-          Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(text = "⭐", fontSize = 18.sp)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                  text = "የስራ አስኪያጅ ልዩ እውቅና",
-                  color = if (waiter.isRecognized) Color(0xFF4C1D95) else HbDarkRoast,
-                  fontSize = 13.sp,
-                  fontWeight = FontWeight.Bold
-                )
-              }
-              Box(
-                modifier = Modifier
-                  .clip(RoundedCornerShape(6.dp))
-                  .background(if (waiter.isRecognized) Color(0xFF7C3AED) else Color(0xFFDEC3A6))
-                  .padding(horizontal = 6.dp, vertical = 2.dp)
-              ) {
-                Text(
-                  text = if (waiter.isRecognized) "የተሰጠ ✓" else "አልተሰጠም",
-                  color = if (waiter.isRecognized) Color.White else HbDarkRoast,
-                  fontSize = 10.sp,
-                  fontWeight = FontWeight.Bold
-                )
-              }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            if (waiter.isRecognized) {
-              val recTime = waiter.formattedRecognizedTime()
-              Text(
-                text = "የተሰጠበት ሰዓት: ${if (recTime.isNotEmpty()) recTime else "ዛሬ"}",
-                color = Color(0xFF6D28D9),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-              )
-              Spacer(modifier = Modifier.height(4.dp))
-              val note = waiter.recognitionNote
-              Text(
-                text = "💬 የምስጋና መልእክት: \"${note ?: "ምርጥ አገልግሎትና ትጋት!"}\"",
-                color = Color(0xFF4C1D95),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-              )
-            } else {
-              Text(
-                text = "እስካሁን የስራ አስኪያጅ ልዩ እውቅና አልተመዘገበም።",
-                color = HbCaramel,
-                fontSize = 11.5.sp
-              )
-            }
-          }
-        }
-      }
-    },
-    confirmButton = {
-      Button(
-        onClick = onDismiss,
-        colors = ButtonDefaults.buttonColors(containerColor = HbCaramel, contentColor = HbFrothWhite),
-        modifier = Modifier.fillMaxWidth()
-      ) {
-        Text("ተመለስ (Close)")
-      }
-    },
-    shape = RoundedCornerShape(20.dp)
-  )
-}

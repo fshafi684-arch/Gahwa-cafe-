@@ -13,8 +13,6 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -32,9 +30,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -46,7 +46,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
@@ -63,8 +62,8 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.LocalBar
 import androidx.compose.material.icons.filled.LocalCafe
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material.icons.filled.ManageAccounts
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsNone
@@ -81,8 +80,6 @@ import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.AlertDialog
@@ -98,12 +95,17 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -113,6 +115,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -135,8 +138,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -152,6 +153,7 @@ import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.PaymentStatus
 import com.example.model.RegisteredStaffAccount
+import com.example.model.StaffInviteCode
 import com.example.model.WaiterProfile
 import com.example.ui.CafeViewModel
 import com.example.ui.SoldItemMetric
@@ -200,21 +202,15 @@ fun ManagerPortalScreen(
   val connectedProjectId by viewModel.connectedProjectId.collectAsState()
   val activeCafeId by viewModel.activeCafeId.collectAsState()
   val activeCafeName by viewModel.activeCafeName.collectAsState()
-  val isManagerAuthenticated by viewModel.isManagerAuthenticated.collectAsState()
-
-  // Manager passcode requirement removed per user request - opens directly
 
   val context = LocalContext.current
   var showAddDialog by remember { mutableStateOf(false) }
   var showExportPdfDialog by remember { mutableStateOf(false) }
-  var showIncomeChartDialog by remember { mutableStateOf(false) }
   val activeLowStockAlerts by viewModel.activeLowStockAlerts.collectAsState()
-  val passwordResetRequests by viewModel.passwordResetRequests.collectAsState()
   val registeredAccounts by viewModel.registeredAccounts.collectAsState()
   var showNotificationsDialog by remember { mutableStateOf(false) }
   var lastNotifiedSignature by remember { mutableStateOf<String?>(null) }
   var editingItem by remember { mutableStateOf<MenuItem?>(null) }
-  var waiterToChangePin by remember { mutableStateOf<WaiterProfile?>(null) }
   var waiterToRecognize by remember { mutableStateOf<WaiterProfile?>(null) }
   val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
@@ -227,7 +223,7 @@ fun ManagerPortalScreen(
     }
   }
   val totalNotificationsCount =
-    activeLowStockAlerts.size + passwordResetRequests.size + pendingApprovalAccounts.size
+    activeLowStockAlerts.size + pendingApprovalAccounts.size
 
   val notificationPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission()
@@ -263,436 +259,485 @@ fun ManagerPortalScreen(
   }
 
   val activeOrdersCount = orders.count { it.status != OrderStatus.SERVED }
+  val lowOrOutCount = menuItems.count { it.isLowStock || it.isOutOfStock }
+  val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
   val handleBack: () -> Unit = {
-    if (currentTab != ManagerTab.DAILY_REPORT) {
+    if (drawerState.isOpen) {
+      scope.launch { drawerState.close() }
+    } else if (currentTab != ManagerTab.DAILY_REPORT) {
       viewModel.setManagerTab(ManagerTab.DAILY_REPORT)
     } else {
-      viewModel.lockManagerPortal()
       onNavigateBack()
     }
   }
 
   BackHandler(onBack = handleBack)
 
-  AdaptiveContainer(
-    modifier = modifier
-      .fillMaxSize()
-      .background(GahwaCoffeeVignette)
-  ) { spec ->
-    Box(modifier = Modifier.fillMaxSize()) {
-      Column(
-        modifier = Modifier
-          .fillMaxSize()
-          .padding(top = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-      ) {
-      // Top Navigation Bar
-      Row(
-        modifier = Modifier
-          .widthIn(max = 1280.dp)
-          .fillMaxWidth()
-          .padding(horizontal = 20.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-      ) {
-        // Back Button
-        Box(
-          modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(HbDarkRoast)
-            .hapticPressScale(pressedScale = 0.95f, onClick = handleBack)
-            .testTag("manager_back_button"),
-          contentAlignment = Alignment.Center
-        ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-            contentDescription = "Back",
-            tint = HbWarmCream,
-            modifier = Modifier.size(20.dp)
-          )
-        }
+  val currentSectionTitle = when (currentTab) {
+    ManagerTab.DAILY_REPORT -> "Daily Report • የዕለት ሪፖርት"
+    ManagerTab.LIVE_QUEUE -> "Live Queue • ቀጥታ ትዕዛዞች"
+    ManagerTab.MENU -> "Menu Catalog • ዝርዝር"
+    ManagerTab.STOCK_PROFIT -> "Stock & Profit • ክምችት እና ትርፍ"
+    ManagerTab.MONTHLY_GRAPH -> "Monthly Graph • ወርሃዊ ገቢ"
+    ManagerTab.SECURITY -> "Staff & Access • ሰራተኞች እና ፈቃድ"
+  }
 
-        // Center Title & Subtitle
+  val selectTabFromDrawer: (ManagerTab) -> Unit = { target ->
+    viewModel.setManagerTab(target)
+    scope.launch { drawerState.close() }
+  }
+
+  ModalNavigationDrawer(
+    drawerState = drawerState,
+    modifier = modifier.fillMaxSize(),
+    drawerContent = {
+      ModalDrawerSheet(
+        drawerContainerColor = HbWarmCream,
+        drawerContentColor = HbDarkRoast,
+        modifier = Modifier.width(300.dp)
+      ) {
         Column(
-          horizontalAlignment = Alignment.CenterHorizontally
+          modifier = Modifier
+            .fillMaxHeight()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
         ) {
+          // Branded Espresso Header inside Drawer
           Box(
             modifier = Modifier
-              .clip(RoundedCornerShape(12.dp))
-              .background(HbCaramel)
-              .padding(horizontal = 14.dp, vertical = 4.dp)
+              .fillMaxWidth()
+              .background(HbDarkRoast)
+              .statusBarsPadding()
+              .padding(horizontal = 18.dp, vertical = 18.dp)
           ) {
-            Text(
-              text = if (activeCafeId.isNotBlank()) "የስራ አስኪያጅ ክፍል • $activeCafeId" else "የስራ አስኪያጅ ክፍል",
-              color = HbFrothWhite,
-              fontSize = 11.sp,
-              fontWeight = FontWeight.Bold,
-              letterSpacing = 0.5.sp,
-              modifier = Modifier.testTag("manager_header_cafe_code")
+            Column(modifier = Modifier.fillMaxWidth()) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Box(
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(HbCaramel)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                  Text(
+                    text = if (activeCafeId.isNotBlank()) "MANAGER • $activeCafeId" else "MANAGER PORTAL",
+                    color = HbFrothWhite,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.5.sp,
+                    modifier = Modifier.testTag("manager_header_cafe_code")
+                  )
+                }
+                IconButton(
+                  onClick = { scope.launch { drawerState.close() } },
+                  modifier = Modifier
+                    .size(48.dp)
+                    .testTag("manager_drawer_close_button")
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Close menu",
+                    tint = HbWarmCream
+                  )
+                }
+              }
+
+              Spacer(modifier = Modifier.height(6.dp))
+
+              Text(
+                text = activeCafeName.ifBlank { "የጋህዋ ካፌ አስተዳደር" },
+                color = HbFrothWhite,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
+
+              Spacer(modifier = Modifier.height(4.dp))
+
+              Text(
+                text = syncMessage.ifBlank {
+                  when (syncStatus) {
+                    CloudSyncStatus.CONNECTED -> "Cloud sync active"
+                    CloudSyncStatus.CONNECTING -> "Syncing..."
+                    CloudSyncStatus.ERROR -> "Sync attention needed"
+                    CloudSyncStatus.LOCAL_ONLY -> "Local workspace"
+                  }
+                },
+                color = HbWarmCream.copy(alpha = 0.8f),
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
+            }
+          }
+
+          Spacer(modifier = Modifier.height(10.dp))
+
+          Text(
+            text = "SECTIONS • ክፍሎች",
+            color = HbCaramel,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+          )
+
+          val drawerItemColors = NavigationDrawerItemDefaults.colors(
+            selectedContainerColor = HbCaramel,
+            selectedIconColor = HbFrothWhite,
+            selectedTextColor = HbFrothWhite,
+            selectedBadgeColor = HbFrothWhite,
+            unselectedContainerColor = Color.Transparent,
+            unselectedIconColor = HbDarkRoast,
+            unselectedTextColor = HbDarkRoast,
+            unselectedBadgeColor = Color(0xFF8F471B)
+          )
+
+          val pendingAccessCount = pendingApprovalAccounts.size
+
+          data class DrawerSectionEntry(
+            val tab: ManagerTab,
+            val label: String,
+            val icon: ImageVector,
+            val badgeCount: Int = 0
+          )
+
+          val sections = listOf(
+            DrawerSectionEntry(ManagerTab.DAILY_REPORT, "Daily Report", Icons.Default.DateRange),
+            DrawerSectionEntry(ManagerTab.LIVE_QUEUE, "Live Queue", Icons.Default.Schedule, activeOrdersCount),
+            DrawerSectionEntry(ManagerTab.MENU, "Menu Catalog", Icons.Default.RestaurantMenu, menuItems.size),
+            DrawerSectionEntry(ManagerTab.STOCK_PROFIT, "Stock & Profit", Icons.AutoMirrored.Filled.TrendingUp, lowOrOutCount),
+            DrawerSectionEntry(ManagerTab.MONTHLY_GRAPH, "Monthly Graph", Icons.Default.ShowChart),
+            DrawerSectionEntry(ManagerTab.SECURITY, "Staff & Access", Icons.Default.ManageAccounts, pendingAccessCount)
+          )
+
+          sections.forEach { entry ->
+            val selected = currentTab == entry.tab
+            NavigationDrawerItem(
+              label = {
+                Text(
+                  text = entry.label,
+                  fontSize = 14.sp,
+                  fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                )
+              },
+              icon = {
+                Icon(
+                  imageVector = entry.icon,
+                  contentDescription = null,
+                  modifier = Modifier.size(20.dp)
+                )
+              },
+              badge = if (entry.badgeCount > 0) {
+                {
+                  Box(
+                    modifier = Modifier
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(if (selected) HbDarkRoast else Color(0xFFE7D3BE))
+                      .padding(horizontal = 8.dp, vertical = 2.dp)
+                  ) {
+                    Text(
+                      text = "${entry.badgeCount}",
+                      color = if (selected) HbFrothWhite else HbDarkRoast,
+                      fontSize = 11.sp,
+                      fontWeight = FontWeight.Bold
+                    )
+                  }
+                }
+              } else null,
+              selected = selected,
+              onClick = { selectTabFromDrawer(entry.tab) },
+              colors = drawerItemColors,
+              modifier = Modifier
+                .padding(horizontal = 12.dp, vertical = 2.dp)
+                .testTag("manager_drawer_tab_${entry.tab.name.lowercase()}")
             )
           }
 
-          Spacer(modifier = Modifier.height(3.dp))
+          HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            color = Color(0xFFDEC3A6)
+          )
 
           Text(
-            text = activeCafeName.ifBlank { "የጋህዋ ካፌ አስተዳደር" },
-            color = HbDarkRoast,
-            fontSize = 20.sp,
+            text = "TOOLS & ACTIONS • ተጨማሪ",
+            color = HbCaramel,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            letterSpacing = 0.8.sp,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
           )
-        }
 
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-          // Notifications Bell Button (Low Stock & Staff Requests)
-          Box(
+          NavigationDrawerItem(
+            label = {
+              Text(
+                text = "Export PDF Report",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+              )
+            },
+            icon = {
+              Icon(
+                imageVector = Icons.Default.PictureAsPdf,
+                contentDescription = "Export Sales Report PDF",
+                modifier = Modifier.size(20.dp)
+              )
+            },
+            selected = false,
+            onClick = {
+              scope.launch { drawerState.close() }
+              showExportPdfDialog = true
+            },
+            colors = drawerItemColors,
             modifier = Modifier
-              .size(48.dp)
-              .hapticPressScale(pressedScale = 0.95f, onClick = {
-                showNotificationsDialog = true
-              })
-              .testTag("manager_notification_bell"),
-            contentAlignment = Alignment.Center
+              .padding(horizontal = 12.dp, vertical = 2.dp)
+              .testTag("manager_export_pdf_button")
+          )
+
+          NavigationDrawerItem(
+            label = {
+              Text(
+                text = "Back / Exit Portal",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+              )
+            },
+            icon = {
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                modifier = Modifier.size(20.dp)
+              )
+            },
+            selected = false,
+            onClick = {
+              scope.launch { drawerState.close() }
+              onNavigateBack()
+            },
+            colors = drawerItemColors,
+            modifier = Modifier
+              .padding(horizontal = 12.dp, vertical = 2.dp)
+              .testTag("manager_back_button")
+          )
+
+          Spacer(modifier = Modifier.height(16.dp))
+        }
+      }
+    }
+  ) {
+    AdaptiveContainer(
+      modifier = Modifier
+        .fillMaxSize()
+        .background(GahwaCoffeeVignette)
+    ) { _ ->
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .statusBarsPadding()
+      ) {
+        Column(
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 8.dp),
+          horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+          // Clean, minimal Top App Bar: 3-line Hamburger Menu + Active Section Title + Alerts Bell
+          Row(
+            modifier = Modifier
+              .widthIn(max = 1280.dp)
+              .fillMaxWidth()
+              .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
           ) {
+            // Left: 3-Line Hamburger Menu Button
             Box(
               modifier = Modifier
-                .size(44.dp)
+                .size(48.dp)
                 .clip(CircleShape)
-                .background(if (totalNotificationsCount > 0) Color(0xFFFEF2F2) else HbWarmCream)
-                .border(
-                  1.dp,
-                  if (totalNotificationsCount > 0) Color(0xFFEF4444) else Color(0xFFDEC3A6),
-                  CircleShape
-                ),
+                .background(HbDarkRoast)
+                .hapticPressScale(pressedScale = 0.95f, onClick = {
+                  scope.launch { drawerState.open() }
+                })
+                .testTag("manager_hamburger_menu_button"),
               contentAlignment = Alignment.Center
             ) {
               Icon(
-                imageVector = if (totalNotificationsCount > 0) Icons.Default.NotificationsActive else Icons.Default.Notifications,
-                contentDescription = "Notifications",
-                tint = if (totalNotificationsCount > 0) Color(0xFFDC2626) else HbCaramel,
-                modifier = Modifier.size(21.dp)
+                imageVector = Icons.Default.Menu,
+                contentDescription = "Open Manager Menu",
+                tint = HbWarmCream,
+                modifier = Modifier.size(24.dp)
               )
             }
-            if (totalNotificationsCount > 0) {
+
+            // Center: Clean Current Section & Cafe Name
+            Column(
+              modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 12.dp),
+              horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+              Text(
+                text = currentSectionTitle,
+                color = HbDarkRoast,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
+              Text(
+                text = activeCafeName.ifBlank { "የጋህዋ ካፌ አስተዳደር" },
+                color = HbCaramel,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
+            }
+
+            // Right: Notification Bell only (other tools tucked in hamburger drawer)
+            Box(
+              modifier = Modifier
+                .size(48.dp)
+                .hapticPressScale(pressedScale = 0.95f, onClick = {
+                  showNotificationsDialog = true
+                })
+                .testTag("manager_notification_bell"),
+              contentAlignment = Alignment.Center
+            ) {
               Box(
                 modifier = Modifier
-                  .align(Alignment.TopEnd)
-                  .offset(x = (-1).dp, y = 1.dp)
+                  .size(44.dp)
                   .clip(CircleShape)
-                  .background(Color(0xFFDC2626))
-                  .border(1.5.dp, Color.White, CircleShape)
-                  .padding(horizontal = 5.dp, vertical = 1.dp)
-                  .testTag("manager_notification_badge"),
+                  .background(if (totalNotificationsCount > 0) Color(0xFFFEF2F2) else HbWarmCream)
+                  .border(
+                    1.dp,
+                    if (totalNotificationsCount > 0) Color(0xFFEF4444) else Color(0xFFDEC3A6),
+                    CircleShape
+                  ),
                 contentAlignment = Alignment.Center
               ) {
-                Text(
-                  text = if (totalNotificationsCount > 99) "99+" else "$totalNotificationsCount",
-                  color = Color.White,
-                  fontSize = 10.sp,
-                  fontWeight = FontWeight.ExtraBold
+                Icon(
+                  imageVector = if (totalNotificationsCount > 0) Icons.Default.NotificationsActive else Icons.Default.Notifications,
+                  contentDescription = "Notifications",
+                  tint = if (totalNotificationsCount > 0) Color(0xFFDC2626) else HbCaramel,
+                  modifier = Modifier.size(21.dp)
+                )
+              }
+              if (totalNotificationsCount > 0) {
+                Box(
+                  modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = (-1).dp, y = 1.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFDC2626))
+                    .border(1.5.dp, Color.White, CircleShape)
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                    .testTag("manager_notification_badge"),
+                  contentAlignment = Alignment.Center
+                ) {
+                  Text(
+                    text = if (totalNotificationsCount > 99) "99+" else "$totalNotificationsCount",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold
+                  )
+                }
+              }
+            }
+          }
+
+          Spacer(modifier = Modifier.height(10.dp))
+
+          // Full-width active page content without extra tab strips or side rails
+          Box(
+            modifier = Modifier
+              .weight(1f)
+              .widthIn(max = 1280.dp)
+              .fillMaxWidth()
+              .navigationBarsPadding(),
+            contentAlignment = Alignment.TopCenter
+          ) {
+            when (currentTab) {
+              ManagerTab.DAILY_REPORT -> {
+                DailyReportTabContent(
+                  totalRevenue = totalRevenue,
+                  waiters = waiters,
+                  orders = orders,
+                  menuItems = menuItems,
+                  viewModel = viewModel,
+                  onOpenIncomeChart = { viewModel.setManagerTab(ManagerTab.MONTHLY_GRAPH) },
+                  onRecognize = { waiter ->
+                    waiterToRecognize = waiter
+                  },
+                  onToggleStar = { waiter ->
+                    viewModel.toggleStarOfTheDay(waiter.id)
+                    val isNowStar = !waiter.isStarOfTheDay
+                    scope.launch {
+                      if (isNowStar) {
+                        snackbarHostState.showSnackbar("${waiter.name} የቀኑ ምርጥ (Star of the Day) ሆነዋል!")
+                      } else {
+                        snackbarHostState.showSnackbar("${waiter.name} የቀኑ ምርጥ ማዕረግ ተነስቷል")
+                      }
+                    }
+                  }
+                )
+              }
+              ManagerTab.LIVE_QUEUE -> {
+                LiveQueueTabContent(
+                  orders = orders,
+                  onUpdateStatus = { id, status -> viewModel.updateOrderStatus(id, status) }
+                )
+              }
+              ManagerTab.MENU -> {
+                MenuCatalogTabContent(
+                  menuItems = menuItems,
+                  onAddNew = { showAddDialog = true },
+                  onEditItem = { item -> editingItem = item }
+                )
+              }
+              ManagerTab.STOCK_PROFIT -> {
+                StockAndProfitTabContent(
+                  viewModel = viewModel,
+                  menuItems = menuItems,
+                  orders = orders,
+                  snackbarHostState = snackbarHostState
+                )
+              }
+              ManagerTab.MONTHLY_GRAPH -> {
+                RevenueDashboardScreen(
+                  viewModel = viewModel,
+                  onNavigateBack = { viewModel.setManagerTab(ManagerTab.DAILY_REPORT) },
+                  isEmbeddedInManagerPortal = true,
+                  onExportPdf = { showExportPdfDialog = true }
+                )
+              }
+              ManagerTab.SECURITY -> {
+                ManagerStaffManagementTabContent(
+                  viewModel = viewModel,
+                  orders = orders,
+                  waiters = waiters,
+                  snackbarHostState = snackbarHostState
                 )
               }
             }
           }
-
-          // PDF Sales Report Export Button
-          Box(
-            modifier = Modifier
-              .size(44.dp)
-              .clip(CircleShape)
-              .background(Color(0xFFFEF3C7))
-              .border(1.dp, Color(0xFFD97706), CircleShape)
-              .hapticPressScale(pressedScale = 0.95f, onClick = {
-                showExportPdfDialog = true
-              })
-              .testTag("manager_export_pdf_button"),
-            contentAlignment = Alignment.Center
-          ) {
-            Icon(
-              imageVector = Icons.Default.PictureAsPdf,
-              contentDescription = "Export Sales Report PDF",
-              tint = Color(0xFFB45309),
-              modifier = Modifier.size(20.dp)
-            )
-          }
-
-          // Lock Manager Portal Button
-          Box(
-            modifier = Modifier
-              .size(44.dp)
-              .clip(CircleShape)
-              .background(HbWarmCream)
-              .border(1.dp, Color(0xFFDEC3A6), CircleShape)
-              .hapticPressScale(pressedScale = 0.95f, onClick = {
-                viewModel.lockManagerPortal()
-              })
-              .testTag("manager_lock_button"),
-            contentAlignment = Alignment.Center
-          ) {
-            Icon(
-              imageVector = Icons.Default.Lock,
-              contentDescription = "Lock Manager Portal",
-              tint = HbCaramel,
-              modifier = Modifier.size(19.dp)
-            )
-          }
         }
-      }
 
-      Spacer(modifier = Modifier.height(14.dp))
-
-      val lowOrOutCount = menuItems.count { it.isLowStock || it.isOutOfStock }
-      val stockLabel = if (lowOrOutCount > 0) "Stock & Profit ($lowOrOutCount)" else "Stock & Profit"
-
-      val tabContent: @Composable () -> Unit = {
-        when (currentTab) {
-          ManagerTab.DAILY_REPORT -> {
-            DailyReportTabContent(
-              totalRevenue = totalRevenue,
-              waiters = waiters,
-              orders = orders,
-              menuItems = menuItems,
-              viewModel = viewModel,
-              snackbarHostState = snackbarHostState,
-              onOpenExportPdf = { showExportPdfDialog = true },
-              onOpenIncomeChart = { showIncomeChartDialog = true },
-              onRecognize = { waiter ->
-                waiterToRecognize = waiter
-              },
-              onToggleStar = { waiter ->
-                viewModel.toggleStarOfTheDay(waiter.id)
-                val isNowStar = !waiter.isStarOfTheDay
-                scope.launch {
-                  if (isNowStar) {
-                    snackbarHostState.showSnackbar("${waiter.name} የቀኑ ምርጥ (Star of the Day) ሆነዋል!")
-                  } else {
-                    snackbarHostState.showSnackbar("${waiter.name} የቀኑ ምርጥ ማዕረግ ተነስቷል")
-                  }
-                }
-              },
-              onChangeWaiterPin = { waiter ->
-                waiterToChangePin = waiter
-              }
-            )
-          }
-          ManagerTab.LIVE_QUEUE -> {
-            LiveQueueTabContent(
-              orders = orders,
-              onUpdateStatus = { id, status -> viewModel.updateOrderStatus(id, status) }
-            )
-          }
-          ManagerTab.MENU -> {
-            MenuCatalogTabContent(
-              menuItems = menuItems,
-              onAddNew = { showAddDialog = true },
-              onEditItem = { item -> editingItem = item }
-            )
-          }
-          ManagerTab.STOCK_PROFIT -> {
-            StockAndProfitTabContent(
-              viewModel = viewModel,
-              menuItems = menuItems,
-              orders = orders,
-              snackbarHostState = snackbarHostState
-            )
-          }
-          ManagerTab.MONTHLY_GRAPH -> {
-            RevenueDashboardScreen(
-              viewModel = viewModel,
-              onNavigateBack = { viewModel.setManagerTab(ManagerTab.DAILY_REPORT) },
-              isEmbeddedInManagerPortal = true,
-              onExportPdf = { showExportPdfDialog = true }
-            )
-          }
-          ManagerTab.SECURITY -> {
-            ManagerStaffManagementTabContent(
-              viewModel = viewModel,
-              orders = orders,
-              waiters = waiters,
-              snackbarHostState = snackbarHostState
-            )
-          }
-        }
-      }
-
-      if (spec.isExpandedWidth) {
-        Row(
+        SnackbarHost(
+          hostState = snackbarHostState,
           modifier = Modifier
-            .weight(1f)
-            .widthIn(max = 1280.dp)
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-          horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-          // Tablet Navigation Rail
-          Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = HbWarmCream),
-            border = BorderStroke(1.dp, Color(0xFFDEC3A6)),
-            modifier = Modifier
-              .width(172.dp)
-              .fillMaxHeight()
-              .padding(bottom = 16.dp)
-          ) {
-            Column(
-              modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(10.dp),
-              verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-              ManagerRailItem(
-                title = "Daily Report",
-                icon = Icons.Default.DateRange,
-                isSelected = currentTab == ManagerTab.DAILY_REPORT,
-                onClick = { viewModel.setManagerTab(ManagerTab.DAILY_REPORT) }
-              )
-              ManagerRailItem(
-                title = "Live Queue ($activeOrdersCount)",
-                icon = Icons.Default.Schedule,
-                isSelected = currentTab == ManagerTab.LIVE_QUEUE,
-                onClick = { viewModel.setManagerTab(ManagerTab.LIVE_QUEUE) }
-              )
-              ManagerRailItem(
-                title = "Menu (${menuItems.size})",
-                icon = Icons.Default.RestaurantMenu,
-                isSelected = currentTab == ManagerTab.MENU,
-                onClick = { viewModel.setManagerTab(ManagerTab.MENU) }
-              )
-              ManagerRailItem(
-                title = stockLabel,
-                icon = Icons.AutoMirrored.Filled.TrendingUp,
-                isSelected = currentTab == ManagerTab.STOCK_PROFIT,
-                onClick = { viewModel.setManagerTab(ManagerTab.STOCK_PROFIT) }
-              )
-              ManagerRailItem(
-                title = "Monthly Graph",
-                icon = Icons.Default.ShowChart,
-                isSelected = currentTab == ManagerTab.MONTHLY_GRAPH,
-                onClick = { viewModel.setManagerTab(ManagerTab.MONTHLY_GRAPH) }
-              )
-              ManagerRailItem(
-                title = "Staff & Access",
-                icon = Icons.Default.ManageAccounts,
-                isSelected = currentTab == ManagerTab.SECURITY,
-                onClick = { viewModel.setManagerTab(ManagerTab.SECURITY) }
-              )
-            }
-          }
-
-          Box(
-            modifier = Modifier
-              .weight(1f)
-              .fillMaxHeight(),
-            contentAlignment = Alignment.TopCenter
-          ) {
-            tabContent()
-          }
-        }
-      } else {
-        // Modern Tabs Row with clean native scroll
-        Row(
-          modifier = Modifier
-            .widthIn(max = 1200.dp)
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-          ManagerTabItem(
-            title = "Daily Report",
-            icon = Icons.Default.DateRange,
-            isSelected = currentTab == ManagerTab.DAILY_REPORT,
-            onClick = { viewModel.setManagerTab(ManagerTab.DAILY_REPORT) }
-          )
-          ManagerTabItem(
-            title = "Live Queue ($activeOrdersCount)",
-            icon = Icons.Default.Schedule,
-            isSelected = currentTab == ManagerTab.LIVE_QUEUE,
-            onClick = { viewModel.setManagerTab(ManagerTab.LIVE_QUEUE) }
-          )
-          ManagerTabItem(
-            title = "Menu (${menuItems.size})",
-            icon = Icons.Default.RestaurantMenu,
-            isSelected = currentTab == ManagerTab.MENU,
-            onClick = { viewModel.setManagerTab(ManagerTab.MENU) }
-          )
-          ManagerTabItem(
-            title = stockLabel,
-            icon = Icons.AutoMirrored.Filled.TrendingUp,
-            isSelected = currentTab == ManagerTab.STOCK_PROFIT,
-            onClick = { viewModel.setManagerTab(ManagerTab.STOCK_PROFIT) }
-          )
-          ManagerTabItem(
-            title = "Monthly Graph",
-            icon = Icons.Default.ShowChart,
-            isSelected = currentTab == ManagerTab.MONTHLY_GRAPH,
-            onClick = { viewModel.setManagerTab(ManagerTab.MONTHLY_GRAPH) }
-          )
-          ManagerTabItem(
-            title = "Staff & Access",
-            icon = Icons.Default.ManageAccounts,
-            isSelected = currentTab == ManagerTab.SECURITY,
-            onClick = { viewModel.setManagerTab(ManagerTab.SECURITY) }
-          )
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Box(
-          modifier = Modifier
-            .weight(1f)
-            .fillMaxWidth(),
-          contentAlignment = Alignment.TopCenter
-        ) {
-          tabContent()
-        }
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(bottom = 16.dp)
+        )
       }
     }
-
-      SnackbarHost(
-        hostState = snackbarHostState,
-        modifier = Modifier
-          .align(Alignment.BottomCenter)
-          .padding(bottom = 16.dp)
-      )
-    }
-  }
-
-  // Change Waiter PIN Dialog
-  waiterToChangePin?.let { targetWaiter ->
-    ChangeWaiterPinDialog(
-      waiter = targetWaiter,
-      onDismiss = { waiterToChangePin = null },
-      onSavePin = { newPin ->
-        val success = viewModel.updateWaiterPin(targetWaiter.id, newPin)
-        if (success) {
-          waiterToChangePin = null
-          scope.launch {
-            snackbarHostState.showSnackbar("የ${targetWaiter.name} PIN ወደ $newPin በተሳካ ሁኔታ ተቀይሯል!")
-          }
-        } else {
-          scope.launch {
-            snackbarHostState.showSnackbar("ስህተት: PIN መቀየር አልተቻለም። እባክዎ እንደገና ይሞክሩ።")
-          }
-        }
-      },
-      onResetPin = {
-        val success = viewModel.resetWaiterPin(targetWaiter.id)
-        if (success) {
-          waiterToChangePin = null
-          scope.launch {
-            snackbarHostState.showSnackbar("የ${targetWaiter.name} PIN ወደ ነባሪ ተመልሷል!")
-          }
-        }
-      }
-    )
   }
 
   // Recognize Waiter Dialog
@@ -742,18 +787,23 @@ fun ManagerPortalScreen(
         scope.launch {
           snackbarHostState.showSnackbar("Item updated and synced!")
         }
+      },
+      onDelete = {
+        viewModel.deleteMenuItem(item.id)
+        editingItem = null
+        scope.launch {
+          snackbarHostState.showSnackbar("${item.name} ከሜኑ ተሰርዟል (Deleted from menu)")
+        }
       }
     )
   }
 
 
-  // Notifications Dialog (Low Stock, User Approvals & Password Reset Alerts)
+  // Notifications Dialog (Low Stock & User Approval Alerts)
   if (showNotificationsDialog) {
-    val resetAccounts = registeredAccounts.filter { it.id in passwordResetRequests }
     ManagerNotificationsDialog(
       alerts = activeLowStockAlerts,
       pendingApprovalAccounts = pendingApprovalAccounts,
-      resetRequestAccounts = resetAccounts,
       onDismiss = { showNotificationsDialog = false },
       onRestockClick = {
         showNotificationsDialog = false
@@ -764,10 +814,6 @@ fun ManagerPortalScreen(
       },
       onDismissAllAlerts = {
         activeLowStockAlerts.forEach { viewModel.dismissLowStockAlert(it.id) }
-      },
-      onGoToPasswordReset = {
-        showNotificationsDialog = false
-        viewModel.setManagerTab(ManagerTab.SECURITY)
       },
       onApproveStaff = { account ->
         viewModel.toggleStaffApproval(
@@ -823,111 +869,10 @@ fun ManagerPortalScreen(
       }
     )
   }
-
-  // Animated Income Chart Dialog (Daily, Monthly, Yearly)
-  if (showIncomeChartDialog) {
-    IncomeChartDialog(
-      orders = orders,
-      menuItems = menuItems,
-      onDismiss = { showIncomeChartDialog = false }
-    )
-  }
-}
-
-@Composable
-private fun ManagerTabItem(
-  title: String,
-  icon: ImageVector,
-  isSelected: Boolean,
-  onClick: () -> Unit
-) {
-  val animatedBg by animateColorAsState(
-    targetValue = if (isSelected) HbCaramel else HbWarmCream,
-    animationSpec = tween(durationMillis = 200),
-    label = "manager_tab_bg"
-  )
-  val animatedContentColor by animateColorAsState(
-    targetValue = if (isSelected) HbFrothWhite else HbDarkRoast,
-    animationSpec = tween(durationMillis = 200),
-    label = "manager_tab_content"
-  )
-  val borderColor = if (isSelected) Color(0xFF8F471B) else Color(0xFFDEC3A6)
-
-  Row(
-    modifier = Modifier
-      .clip(RoundedCornerShape(20.dp))
-      .background(animatedBg)
-      .border(1.dp, borderColor, RoundedCornerShape(20.dp))
-      .hapticPressScale(pressedScale = 0.97f, onClick = onClick)
-      .padding(horizontal = 14.dp, vertical = 8.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.Center
-  ) {
-    Icon(
-      imageVector = icon,
-      contentDescription = null,
-      tint = animatedContentColor,
-      modifier = Modifier.size(16.dp)
-    )
-    Spacer(modifier = Modifier.width(6.dp))
-    Text(
-      text = title,
-      color = animatedContentColor,
-      fontSize = 13.sp,
-      fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
-    )
-  }
-}
-
-@Composable
-private fun ManagerRailItem(
-  title: String,
-  icon: ImageVector,
-  isSelected: Boolean,
-  onClick: () -> Unit
-) {
-  val animatedBg by animateColorAsState(
-    targetValue = if (isSelected) HbCaramel else HbFrothWhite,
-    animationSpec = tween(durationMillis = 200),
-    label = "manager_rail_bg"
-  )
-  val animatedContentColor by animateColorAsState(
-    targetValue = if (isSelected) HbFrothWhite else HbDarkRoast,
-    animationSpec = tween(durationMillis = 200),
-    label = "manager_rail_content"
-  )
-  val borderColor = if (isSelected) Color(0xFF8F471B) else Color(0xFFE7D3BE)
-
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .clip(RoundedCornerShape(14.dp))
-      .background(animatedBg)
-      .border(1.dp, borderColor, RoundedCornerShape(14.dp))
-      .hapticPressScale(pressedScale = 0.97f, onClick = onClick)
-      .padding(horizontal = 10.dp, vertical = 12.dp),
-    verticalAlignment = Alignment.CenterVertically
-  ) {
-    Icon(
-      imageVector = icon,
-      contentDescription = null,
-      tint = animatedContentColor,
-      modifier = Modifier.size(18.dp)
-    )
-    Spacer(modifier = Modifier.width(8.dp))
-    Text(
-      text = title,
-      color = animatedContentColor,
-      fontSize = 12.5.sp,
-      fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-      maxLines = 2,
-      overflow = TextOverflow.Ellipsis
-    )
-  }
 }
 
 // -------------------------------------------------------------
-// SCREENSHOT 3: Daily Report Tab Content
+// Daily Report Tab Content (Decluttered — Charts, Revenue & Waiter Breakdown)
 // -------------------------------------------------------------
 @Composable
 private fun DailyReportTabContent(
@@ -936,15 +881,11 @@ private fun DailyReportTabContent(
   orders: List<CafeOrder>,
   menuItems: List<MenuItem>,
   viewModel: CafeViewModel,
-  snackbarHostState: SnackbarHostState,
-  onOpenExportPdf: () -> Unit,
   onOpenIncomeChart: () -> Unit = {},
   onRecognize: (WaiterProfile) -> Unit,
-  onToggleStar: (WaiterProfile) -> Unit,
-  onChangeWaiterPin: (WaiterProfile) -> Unit
+  onToggleStar: (WaiterProfile) -> Unit
 ) {
   val registeredAccounts by viewModel.registeredAccounts.collectAsState()
-  val dashScope = rememberCoroutineScope()
   // The daily report strictly updates only after cashier verifies payments
   val verifiedOrders = orders.filter { it.cashierVerified }
   val totalOrdersVerified = verifiedOrders.size
@@ -1101,83 +1042,7 @@ private fun DailyReportTabContent(
       }
     }
 
-    // 1.5. EXPORT SALES REPORT TO PDF CARD (Daily, Weekly, Monthly)
-    item {
-      Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = HbDarkRoast),
-        border = BorderStroke(1.dp, Color(0xFFD97706).copy(alpha = 0.7f)),
-        modifier = Modifier
-          .fillMaxWidth()
-          .clickable { onOpenExportPdf() }
-          .testTag("export_pdf_report_banner")
-      ) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f)
-          ) {
-            Box(
-              modifier = Modifier
-                .size(42.dp)
-                .clip(CircleShape)
-                .background(Color(0xFFD97706)),
-              contentAlignment = Alignment.Center
-            ) {
-              Icon(
-                imageVector = Icons.Default.PictureAsPdf,
-                contentDescription = "PDF Export",
-                tint = Color.White,
-                modifier = Modifier.size(22.dp)
-              )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column {
-              Text(
-                text = "የሽያጭ ሪፖርት በ PDF አውርድ (Export PDF)",
-                color = HbFrothWhite,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold
-              )
-              Text(
-                text = "ዕለታዊ፣ ሳምንታዊና ወርሃዊ ሪፖርት • Daily, Weekly, Monthly",
-                color = HbWarmCream.copy(alpha = 0.9f),
-                fontSize = 11.5.sp
-              )
-            }
-          }
-
-          Box(
-            modifier = Modifier
-              .clip(RoundedCornerShape(10.dp))
-              .background(HbCaramel)
-              .padding(horizontal = 12.dp, vertical = 7.dp)
-          ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Icon(
-                imageVector = Icons.Default.PictureAsPdf,
-                contentDescription = null,
-                tint = HbFrothWhite,
-                modifier = Modifier.size(13.dp)
-              )
-              Spacer(modifier = Modifier.width(4.dp))
-              Text(
-                text = "EXPORT",
-                color = HbFrothWhite,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
-              )
-            }
-          }
-        }
-      }
-    }
+    // Quick tools like PDF Export are tucked inside the Hamburger Menu to keep this view focused
 
     // 2 & 3. ANIMATED INCOME DONUT CHART & HOURLY SALES VELOCITY
     item {
@@ -1235,35 +1100,26 @@ private fun DailyReportTabContent(
       }
     }
 
-    // 3.5. STAFF ACCESS & USER APPROVALS DASHBOARD CARD
-    item {
-      val staffToManage = remember(registeredAccounts) {
-        registeredAccounts
-          .filterNot { acc ->
-            val rl = acc.role.lowercase()
-            rl.contains("manager") || acc.role.contains("ስራ አስኪያጅ")
-          }
-          .sortedWith(
-            compareBy<RegisteredStaffAccount> { it.isApproved }
-              .thenBy { it.fullName }
-          )
-      }
-      val pendingCount = staffToManage.count { !it.isApproved }
-
-      Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
-        border = BorderStroke(
-          1.dp,
-          if (pendingCount > 0) Color(0xFFD97706) else Color(0xFFDEC3A6)
-        ),
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("manager_dashboard_approvals_card")
-      ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+    // Compact shortcut pill ONLY when staff accounts are waiting for approval (full controls live in Hamburger Menu -> Staff & Access)
+    val pendingApprovalCount = registeredAccounts.count { acc ->
+      val rl = acc.role.lowercase()
+      !rl.contains("manager") && !acc.role.contains("ስራ አስኪያጅ") && !acc.isApproved
+    }
+    if (pendingApprovalCount > 0) {
+      item {
+        Card(
+          shape = RoundedCornerShape(14.dp),
+          colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFBEB)),
+          border = BorderStroke(1.dp, Color(0xFFD97706)),
+          modifier = Modifier
+            .fillMaxWidth()
+            .clickable { viewModel.setManagerTab(ManagerTab.SECURITY) }
+            .testTag("manager_dashboard_approvals_card")
+        ) {
           Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
           ) {
@@ -1271,137 +1127,26 @@ private fun DailyReportTabContent(
               verticalAlignment = Alignment.CenterVertically,
               modifier = Modifier.weight(1f)
             ) {
-              Box(
-                modifier = Modifier
-                  .size(38.dp)
-                  .clip(CircleShape)
-                  .background(if (pendingCount > 0) Color(0xFFFEF3C7) else Color(0xFFDCFCE7)),
-                contentAlignment = Alignment.Center
-              ) {
-                Icon(
-                  imageVector = Icons.Default.AdminPanelSettings,
-                  contentDescription = "User Approvals",
-                  tint = if (pendingCount > 0) Color(0xFFB45309) else Color(0xFF15803D),
-                  modifier = Modifier.size(20.dp)
-                )
-              }
+              Icon(
+                imageVector = Icons.Default.AdminPanelSettings,
+                contentDescription = "Pending Staff Approvals",
+                tint = Color(0xFFB45309),
+                modifier = Modifier.size(20.dp)
+              )
               Spacer(modifier = Modifier.width(10.dp))
-              Column {
-                Text(
-                  text = "User Approvals • የሰራተኞች መግቢያ ፈቃድ",
-                  color = HbDarkRoast,
-                  fontSize = 14.5.sp,
-                  fontWeight = FontWeight.Bold
-                )
-                Text(
-                  text = "Toggle staff status between Pending and Approved",
-                  color = HbCaramel,
-                  fontSize = 11.sp
-                )
-              }
-            }
-
-            Box(
-              modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (pendingCount > 0) Color(0xFFD97706) else Color(0xFF15803D))
-                .padding(horizontal = 10.dp, vertical = 5.dp)
-            ) {
               Text(
-                text = if (pendingCount > 0) "$pendingCount Pending" else "${staffToManage.size} Approved",
-                color = Color.White,
-                fontSize = 11.sp,
+                text = "$pendingApprovalCount ሰራተኞች ማረጋገጫ ይጠብቃሉ • Tap for Staff & Access",
+                color = HbDarkRoast,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
               )
             }
-          }
-
-          Spacer(modifier = Modifier.height(12.dp))
-
-          if (staffToManage.isEmpty()) {
             Text(
-              text = "No staff accounts awaiting approval yet. New staff registrations default to Pending.",
-              color = GahwaTextSecondary,
-              fontSize = 12.sp
+              text = "ክፈት",
+              color = Color(0xFFB45309),
+              fontSize = 12.sp,
+              fontWeight = FontWeight.ExtraBold
             )
-          } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-              staffToManage.forEach { acc ->
-                val isApproved = acc.isApproved
-                Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (isApproved) Color(0xFFF0FDF4) else Color(0xFFFFFBEB))
-                    .border(
-                      1.dp,
-                      if (isApproved) Color(0xFFBBF7D0) else Color(0xFFFDE68A),
-                      RoundedCornerShape(12.dp)
-                    )
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = acc.fullName,
-                      color = HbDarkRoast,
-                      fontWeight = FontWeight.Bold,
-                      fontSize = 13.5.sp
-                    )
-                    Text(
-                      text = "${acc.role} • ${acc.phone.ifBlank { acc.email }}",
-                      color = GahwaTextSecondary,
-                      fontSize = 11.sp,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis
-                    )
-                  }
-                  Spacer(modifier = Modifier.width(8.dp))
-                  Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                      text = if (isApproved) "Approved" else "Pending",
-                      color = if (isApproved) Color(0xFF15803D) else Color(0xFFB45309),
-                      fontWeight = FontWeight.Bold,
-                      fontSize = 11.sp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Switch(
-                      checked = isApproved,
-                      onCheckedChange = { nextApproved ->
-                        viewModel.toggleStaffApproval(
-                          userId = acc.id,
-                          approve = nextApproved,
-                          onSuccess = {
-                            dashScope.launch {
-                              snackbarHostState.showSnackbar(
-                                if (nextApproved) {
-                                  "${acc.fullName} approved • ፈቃድ ተሰጥቷል!"
-                                } else {
-                                  "${acc.fullName} set to Pending"
-                                }
-                              )
-                            }
-                          },
-                          onError = { err ->
-                            dashScope.launch {
-                              snackbarHostState.showSnackbar(err)
-                            }
-                          }
-                        )
-                      },
-                      colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = Color(0xFF16A34A),
-                        uncheckedThumbColor = Color.White,
-                        uncheckedTrackColor = Color(0xFFD97706)
-                      ),
-                      modifier = Modifier.testTag("dashboard_approval_switch_${acc.id}")
-                    )
-                  }
-                }
-              }
-            }
           }
         }
       }
@@ -1434,7 +1179,6 @@ private fun DailyReportTabContent(
               sections = dynamicSections,
               onRecognize = { onRecognize(waiter) },
               onToggleStar = { onToggleStar(waiter) },
-              onChangePin = { onChangeWaiterPin(waiter) },
               modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
@@ -1465,8 +1209,7 @@ private fun DailyReportTabContent(
             waiter = waiter.copy(revenueGenerated = liveRevenue, ordersServedToday = liveOrdersCount),
             sections = dynamicSections,
             onRecognize = { onRecognize(waiter) },
-            onToggleStar = { onToggleStar(waiter) },
-            onChangePin = { onChangeWaiterPin(waiter) }
+            onToggleStar = { onToggleStar(waiter) }
           )
         }
       }
@@ -1528,7 +1271,6 @@ private fun WaiterServiceBreakdownCard(
   sections: List<HistoricalServedSection>,
   onRecognize: () -> Unit,
   onToggleStar: () -> Unit,
-  onChangePin: () -> Unit,
   modifier: Modifier = Modifier
 ) {
   Card(
@@ -1826,33 +1568,6 @@ private fun WaiterServiceBreakdownCard(
               text = if (waiter.isRecognized) "እውቅና ተሰጥቷል" else "Recognize",
               color = HbFrothWhite,
               fontSize = 12.sp,
-              fontWeight = FontWeight.Bold
-            )
-          }
-        }
-
-        // Change PIN button
-        Box(
-          modifier = Modifier
-            .weight(1f)
-            .clip(RoundedCornerShape(20.dp))
-            .background(HbDarkRoast)
-            .clickable { onChangePin() }
-            .padding(vertical = 8.dp),
-          contentAlignment = Alignment.Center
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-              imageVector = Icons.Default.Lock,
-              contentDescription = null,
-              tint = HbWarmCream,
-              modifier = Modifier.size(13.dp)
-            )
-            Spacer(modifier = Modifier.width(3.dp))
-            Text(
-              text = "PIN ቀይር",
-              color = HbWarmCream,
-              fontSize = 11.5.sp,
               fontWeight = FontWeight.Bold
             )
           }
@@ -2252,866 +1967,6 @@ private fun LiveQueueTabContent(
 }
 
 // -------------------------------------------------------------
-// Monthly Graph & Analytics Tab Content (with Canvas Pie Chart)
-// -------------------------------------------------------------
-private data class AnalyticsPieSlice(
-  val label: String,
-  val value: Double,
-  val color: Color,
-  val percentageText: String,
-  val subtext: String
-)
-
-@Composable
-private fun MonthlyGraphTabContent(
-  totalRevenue: Double,
-  waiters: List<WaiterProfile>,
-  orders: List<CafeOrder>,
-  menuItems: List<MenuItem>
-) {
-  var selectedMonth by remember { mutableStateOf("Current Month") }
-  var selectedChartPeriod by remember { mutableStateOf("Weekly") }
-  var selectedPieMode by remember { mutableStateOf("Category") }
-  var selectedPieSliceIndex by remember { mutableStateOf<Int?>(null) }
-  var selectedBarIndex by remember { mutableStateOf<Int?>(3) } // default week 4 (current)
-
-  val servedOrders = remember(orders, selectedMonth) {
-    if (selectedMonth == "Previous Month") {
-      emptyList()
-    } else {
-      orders.filter { it.cashierVerified }
-    }
-  }
-
-  val monthlyRevenue = servedOrders.sumOf { it.total }
-  val totalOrdersCount = servedOrders.size
-  val avgCheck = if (totalOrdersCount > 0) (monthlyRevenue / totalOrdersCount).toInt() else 0
-
-  // Category sales breakdown
-  var foodRevenue = 0.0
-  var coffeeRevenue = 0.0
-  var juiceRevenue = 0.0
-  var snackRevenue = 0.0
-
-  servedOrders.forEach { order ->
-    order.items.forEach { item ->
-      val n = item.name.lowercase()
-      val itemTotal = item.unitPrice * item.quantity
-      when {
-        n.contains("coffee") || n.contains("buna") || n.contains("tea") || n.contains("shai") -> coffeeRevenue += itemTotal
-        n.contains("juice") || n.contains("spris") || n.contains("smoothie") -> juiceRevenue += itemTotal
-        n.contains("wat") || n.contains("tibs") || n.contains("injera") || n.contains("kitfo") || n.contains("firfir") || n.contains("platter") -> foodRevenue += itemTotal
-        else -> snackRevenue += itemTotal
-      }
-    }
-  }
-
-  val categorySlices = remember(monthlyRevenue, foodRevenue, coffeeRevenue, juiceRevenue, snackRevenue) {
-    if (monthlyRevenue > 0.0) {
-      listOf(
-        AnalyticsPieSlice(
-          label = "Traditional Food & Tibs",
-          value = foodRevenue,
-          color = Color(0xFFE25822),
-          percentageText = "${((foodRevenue / monthlyRevenue) * 100).toInt()}%",
-          subtext = "${foodRevenue.toInt()} ETB"
-        ),
-        AnalyticsPieSlice(
-          label = "Buna & Traditional Coffee",
-          value = coffeeRevenue,
-          color = GahwaGold,
-          percentageText = "${((coffeeRevenue / monthlyRevenue) * 100).toInt()}%",
-          subtext = "${coffeeRevenue.toInt()} ETB"
-        ),
-        AnalyticsPieSlice(
-          label = "Fresh Juices & Spris",
-          value = juiceRevenue,
-          color = Color(0xFF10B981),
-          percentageText = "${((juiceRevenue / monthlyRevenue) * 100).toInt()}%",
-          subtext = "${juiceRevenue.toInt()} ETB"
-        ),
-        AnalyticsPieSlice(
-          label = "Breakfast & Snacks",
-          value = snackRevenue,
-          color = Color(0xFFD97706),
-          percentageText = "${((snackRevenue / monthlyRevenue) * 100).toInt()}%",
-          subtext = "${snackRevenue.toInt()} ETB"
-        )
-      )
-    } else {
-      listOf(
-        AnalyticsPieSlice("Traditional Food & Tibs", 0.0, Color(0xFFE25822), "0%", "0 ETB"),
-        AnalyticsPieSlice("Buna & Traditional Coffee", 0.0, GahwaGold, "0%", "0 ETB"),
-        AnalyticsPieSlice("Fresh Juices & Spris", 0.0, Color(0xFF10B981), "0%", "0 ETB"),
-        AnalyticsPieSlice("Breakfast & Snacks", 0.0, Color(0xFFD97706), "0%", "0 ETB")
-      )
-    }
-  }
-
-  val waiterSlices = remember(monthlyRevenue, servedOrders, waiters) {
-    val waiterColors = listOf(
-      GahwaGold,
-      Color(0xFFE25822),
-      Color(0xFF3B82F6),
-      Color(0xFF10B981),
-      Color(0xFFA855F7)
-    )
-    waiters.mapIndexed { index, waiter ->
-      val wRevenue = servedOrders.filter { it.waiterName.equals(waiter.name, ignoreCase = true) }.sumOf { it.total }
-      val pct = if (monthlyRevenue > 0.0) ((wRevenue / monthlyRevenue) * 100).toInt() else 0
-      AnalyticsPieSlice(
-        label = waiter.name,
-        value = wRevenue,
-        color = waiterColors.getOrElse(index) { GahwaGold },
-        percentageText = "$pct%",
-        subtext = "${wRevenue.toInt()} ETB"
-      )
-    }
-  }
-
-  val activeSlices = if (selectedPieMode == "Category") categorySlices else waiterSlices
-  val currentSlice = selectedPieSliceIndex?.let { activeSlices.getOrNull(it) }
-
-  // Mostly sold items calculations
-  val mostlySoldItems: List<SoldItemMetric> = remember(servedOrders, menuItems) {
-    val map = mutableMapOf<String, Pair<String, Int>>()
-    val revMap = mutableMapOf<String, Double>()
-    servedOrders.forEach { order ->
-      order.items.forEach { item ->
-        val cat = menuItems.find { it.name.equals(item.name, ignoreCase = true) }?.category ?: "Delicacy"
-        val curr = map[item.name]?.second ?: 0
-        map[item.name] = Pair(cat, curr + item.quantity)
-        revMap[item.name] = (revMap[item.name] ?: 0.0) + (item.unitPrice * item.quantity)
-      }
-    }
-    map.entries.map { (name, pair) ->
-      SoldItemMetric(
-        menuItemId = name,
-        name = name,
-        category = pair.first,
-        quantitySold = pair.second,
-        totalRevenue = revMap[name] ?: 0.0
-      )
-    }.sortedByDescending { it.quantitySold }
-  }
-
-  val totalUnitsSold = mostlySoldItems.sumOf { it.quantitySold }
-
-  // Weekly data bars
-  val weeklyData = listOf(
-    Pair("Week 1", 0.0),
-    Pair("Week 2", 0.0),
-    Pair("Week 3", 0.0),
-    Pair("Week 4 (Now)", monthlyRevenue)
-  )
-
-  val monthlyData = listOf(
-    Pair("Jul", 0.0),
-    Pair("Aug", 0.0),
-    Pair("Sep (Now)", monthlyRevenue)
-  )
-
-  LazyColumn(
-    modifier = Modifier
-      .fillMaxSize()
-      .padding(horizontal = 20.dp),
-    verticalArrangement = Arrangement.spacedBy(16.dp)
-  ) {
-    // Month Selector Chips
-    item {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-      ) {
-        listOf("Current Month", "Previous Month", "All-Time").forEach { monthName ->
-          val isSelected = selectedMonth == monthName
-          Box(
-            modifier = Modifier
-              .clip(RoundedCornerShape(12.dp))
-              .background(if (isSelected) GahwaGold else Color(0xFF261810))
-              .clickable {
-                selectedMonth = monthName
-                selectedPieSliceIndex = null
-              }
-              .padding(horizontal = 14.dp, vertical = 8.dp)
-          ) {
-            Text(
-              text = monthName,
-              color = if (isSelected) Color(0xFF1E120B) else GahwaTextSecondary,
-              fontSize = 12.sp,
-              fontWeight = FontWeight.Bold
-            )
-          }
-        }
-      }
-    }
-
-    // 1. MONTHLY OVERVIEW KPI CARD
-    item {
-      Card(
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
-        modifier = Modifier.fillMaxWidth()
-      ) {
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(20.dp)
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Column {
-              Text(
-                text = "${selectedMonth.uppercase()} REVENUE PERFORMANCE",
-                color = GahwaTextSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.sp
-              )
-              Spacer(modifier = Modifier.height(4.dp))
-              Text(
-                text = "${monthlyRevenue.toInt()} ETB",
-                color = GahwaGold,
-                fontSize = 32.sp,
-                fontWeight = FontWeight.ExtraBold
-              )
-            }
-
-            Box(
-              modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF183925))
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-              Text(
-                text = if (monthlyRevenue > 0) "Live Synced" else "Ready",
-                color = Color(0xFF4ADE80),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-              )
-            }
-          }
-
-          Spacer(modifier = Modifier.height(16.dp))
-
-          // 3-metric row
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-          ) {
-            Box(
-              modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF1C110A))
-                .padding(10.dp)
-            ) {
-              Column {
-                Text("ORDERS SERVED", color = GahwaTextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(3.dp))
-                Text("$totalOrdersCount Orders", color = GahwaTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-              }
-            }
-
-            Box(
-              modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF1C110A))
-                .padding(10.dp)
-            ) {
-              Column {
-                Text("STAFF ACTIVE", color = GahwaTextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(3.dp))
-                Text("${waiters.size} Waiters", color = GahwaGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-              }
-            }
-
-            Box(
-              modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF1C110A))
-                .padding(10.dp)
-            ) {
-              Column {
-                Text("AVG CHECK", color = GahwaTextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(3.dp))
-                Text("$avgCheck ETB", color = GahwaTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // 2. MONTHLY REVENUE BAR CHART
-    item {
-      Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
-        modifier = Modifier.fillMaxWidth()
-      ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Column {
-              Text(
-                text = "Revenue Trends",
-                color = GahwaTextPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
-              )
-              Text(
-                text = if (selectedChartPeriod == "Weekly") "Weekly breakdown for current month" else "Historical trajectory",
-                color = GahwaTextSecondary,
-                fontSize = 11.5.sp
-              )
-            }
-
-            // Period Toggle Pills
-            Row(
-              modifier = Modifier
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xFF1C110A))
-                .padding(3.dp)
-            ) {
-              listOf("Weekly", "Monthly").forEach { period ->
-                val isSelected = selectedChartPeriod == period
-                Box(
-                  modifier = Modifier
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(if (isSelected) GahwaGold else Color.Transparent)
-                    .clickable {
-                      selectedChartPeriod = period
-                      selectedBarIndex = if (period == "Weekly") 3 else 2
-                    }
-                    .padding(horizontal = 9.dp, vertical = 5.dp)
-                ) {
-                  Text(
-                    text = period,
-                    color = if (isSelected) Color(0xFF1E120B) else GahwaTextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                  )
-                }
-              }
-            }
-          }
-
-          Spacer(modifier = Modifier.height(20.dp))
-
-          // Bars display
-          val activeBarData = if (selectedChartPeriod == "Weekly") weeklyData else monthlyData
-          val maxVal = activeBarData.maxOf { it.second }.toFloat().coerceAtLeast(1f)
-
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(130.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.Bottom
-          ) {
-            activeBarData.forEachIndexed { index, (period, amount) ->
-              val barFraction = if (amount > 0) (amount.toFloat() / maxVal).coerceIn(0.25f, 1f) else 0.08f
-              val isSelected = selectedBarIndex == index
-
-              Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Bottom,
-                modifier = Modifier
-                  .clickable { selectedBarIndex = index }
-                  .padding(horizontal = 2.dp)
-              ) {
-                Box(
-                  modifier = Modifier
-                    .width(36.dp)
-                    .height((100 * barFraction).dp)
-                    .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
-                    .background(if (isSelected && amount > 0) GahwaGold else if (amount > 0) Color(0xFFE25822) else Color(0xFF382318))
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Text(
-                  text = period,
-                  color = if (isSelected) GahwaGold else GahwaTextMuted,
-                  fontSize = 10.sp,
-                  fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                )
-              }
-            }
-          }
-
-          Spacer(modifier = Modifier.height(10.dp))
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Text(
-              text = "• Tap bar to inspect period",
-              color = GahwaTextMuted,
-              fontSize = 11.sp
-            )
-            selectedBarIndex?.let { idx ->
-              activeBarData.getOrNull(idx)?.let { (period, amount) ->
-                Text(
-                  text = "$period: ${amount.toInt()} ETB",
-                  color = GahwaGold,
-                  fontSize = 11.5.sp,
-                  fontWeight = FontWeight.Bold
-                )
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // 3. PIE CHART FOR MONTHLY INCOME
-    item {
-      Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
-        modifier = Modifier.fillMaxWidth()
-      ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Column {
-              Text(
-                text = "Monthly Income Breakdown",
-                color = GahwaTextPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
-              )
-              Text(
-                text = "Interactive revenue share pie chart",
-                color = GahwaTextSecondary,
-                fontSize = 11.5.sp
-              )
-            }
-
-            // Category vs Waiter Toggle
-            Row(
-              modifier = Modifier
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xFF1C110A))
-                .padding(3.dp)
-            ) {
-              listOf("Category", "Waiters").forEach { mode ->
-                val isSelected = selectedPieMode == mode
-                Box(
-                  modifier = Modifier
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(if (isSelected) GahwaGold else Color.Transparent)
-                    .clickable {
-                      selectedPieMode = mode
-                      selectedPieSliceIndex = null
-                    }
-                    .padding(horizontal = 9.dp, vertical = 5.dp)
-                ) {
-                  Text(
-                    text = mode,
-                    color = if (isSelected) Color(0xFF1E120B) else GahwaTextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                  )
-                }
-              }
-            }
-          }
-
-          Spacer(modifier = Modifier.height(16.dp))
-
-          // Donut Pie Chart Canvas
-          Box(
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(210.dp),
-            contentAlignment = Alignment.Center
-          ) {
-            Canvas(modifier = Modifier.size(190.dp)) {
-              val diameter = size.minDimension
-              val strokeWidth = 30.dp.toPx()
-              val arcSize = Size(diameter - strokeWidth, diameter - strokeWidth)
-              val topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f)
-
-              val totalVal = activeSlices.sumOf { it.value }.toFloat()
-
-              if (totalVal <= 0f) {
-                // Empty state ring
-                drawArc(
-                  color = Color(0xFF382318),
-                  startAngle = 0f,
-                  sweepAngle = 360f,
-                  useCenter = false,
-                  topLeft = topLeft,
-                  size = arcSize,
-                  style = Stroke(width = strokeWidth)
-                )
-              } else {
-                var startAngle = -90f
-                activeSlices.forEachIndexed { index, slice ->
-                  val sweepAngle = ((slice.value.toFloat() / totalVal) * 360f).coerceAtLeast(0f)
-                  if (sweepAngle > 0f) {
-                    val isSelected = selectedPieSliceIndex == index
-                    val currentStroke = if (isSelected) strokeWidth * 1.25f else strokeWidth
-
-                    drawArc(
-                      color = slice.color,
-                      startAngle = startAngle + 1f,
-                      sweepAngle = (sweepAngle - 2f).coerceAtLeast(1f),
-                      useCenter = false,
-                      topLeft = topLeft,
-                      size = arcSize,
-                      style = Stroke(width = currentStroke, cap = StrokeCap.Round)
-                    )
-                  }
-                  startAngle += sweepAngle
-                }
-              }
-            }
-
-            // Center Content
-            Column(
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.Center,
-              modifier = Modifier.padding(horizontal = 30.dp)
-            ) {
-              Text(
-                text = currentSlice?.label ?: if (selectedPieMode == "Category") "Monthly Sales" else "Staff Share",
-                color = GahwaTextSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-              )
-              Spacer(modifier = Modifier.height(2.dp))
-              Text(
-                text = currentSlice?.subtext ?: "${monthlyRevenue.toInt()} ETB",
-                color = GahwaGold,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.ExtraBold,
-                textAlign = TextAlign.Center
-              )
-              Text(
-                text = currentSlice?.percentageText ?: if (monthlyRevenue > 0) "100%" else "0 Orders",
-                color = GahwaGoldLight,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold
-              )
-            }
-          }
-
-          Spacer(modifier = Modifier.height(14.dp))
-
-          // Interactive Legend
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            activeSlices.forEachIndexed { index, slice ->
-              val isSelected = selectedPieSliceIndex == index
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .clip(RoundedCornerShape(10.dp))
-                  .background(if (isSelected) Color(0xFF382315) else Color(0xFF1C110A))
-                  .clickable {
-                    selectedPieSliceIndex = if (isSelected) null else index
-                  }
-                  .padding(horizontal = 12.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-              ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  modifier = Modifier.weight(1f)
-                ) {
-                  Box(
-                    modifier = Modifier
-                      .size(10.dp)
-                      .clip(CircleShape)
-                      .background(slice.color)
-                  )
-                  Spacer(modifier = Modifier.width(8.dp))
-                  Text(
-                    text = slice.label,
-                    color = GahwaTextPrimary,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                  )
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                  Text(
-                    text = slice.subtext,
-                    color = GahwaGold,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                  )
-                  Spacer(modifier = Modifier.width(8.dp))
-                  Box(
-                    modifier = Modifier
-                      .clip(RoundedCornerShape(6.dp))
-                      .background(Color(0xFF2E1C13))
-                      .padding(horizontal = 6.dp, vertical = 2.dp)
-                  ) {
-                    Text(
-                      text = slice.percentageText,
-                      color = GahwaTextSecondary,
-                      fontSize = 11.sp,
-                      fontWeight = FontWeight.Bold
-                    )
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // 4. MOSTLY SOLD ITEMS FOR EACH MONTH (Requested Feature)
-    item {
-      Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
-        modifier = Modifier.fillMaxWidth()
-      ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Column {
-              Text(
-                text = "Top-Selling Items This Month",
-                color = GahwaTextPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
-              )
-              Text(
-                text = "Ranked dynamically by total units sold",
-                color = GahwaTextSecondary,
-                fontSize = 11.5.sp
-              )
-            }
-
-            Box(
-              modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF382315))
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-              Text(
-                text = "$totalUnitsSold items sold",
-                color = GahwaGold,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
-              )
-            }
-          }
-
-          Spacer(modifier = Modifier.height(14.dp))
-
-          if (mostlySoldItems.isEmpty()) {
-            // Elegant Empty state
-            Box(
-              modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF1C110A))
-                .padding(20.dp),
-              contentAlignment = Alignment.Center
-            ) {
-              Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                  imageVector = Icons.Default.RestaurantMenu,
-                  contentDescription = "No Sold Items",
-                  tint = GahwaGoldLight,
-                  modifier = Modifier.size(32.dp)
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                  text = "No Items Sold Yet This Month",
-                  color = GahwaTextPrimary,
-                  fontSize = 14.sp,
-                  fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                  text = "Orders served by waiters will automatically populate this leaderboard with real-time rankings.",
-                  color = GahwaTextMuted,
-                  fontSize = 11.5.sp,
-                  textAlign = TextAlign.Center
-                )
-              }
-            }
-          } else {
-            // Top #1 Spotlight Hero Card
-            val topItem = mostlySoldItems.first()
-            Box(
-              modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xFF332014))
-                .padding(14.dp)
-            ) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-              ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                  Box(
-                    modifier = Modifier
-                      .size(38.dp)
-                      .clip(CircleShape)
-                      .background(GahwaGold),
-                    contentAlignment = Alignment.Center
-                  ) {
-                    Icon(
-                      imageVector = Icons.Default.Star,
-                      contentDescription = "Most sold item",
-                      tint = Color.White,
-                      modifier = Modifier.size(20.dp)
-                    )
-                  }
-
-                  Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                      Text(
-                        text = "MOST SOLD ITEM",
-                        color = GahwaGold,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.5.sp
-                      )
-                    }
-                    Text(
-                      text = topItem.name,
-                      color = GahwaTextPrimary,
-                      fontSize = 14.sp,
-                      fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                      text = "${topItem.category} • ${topItem.quantitySold} orders served",
-                      color = GahwaTextSecondary,
-                      fontSize = 11.sp
-                    )
-                  }
-                }
-
-                Text(
-                  text = "${topItem.totalRevenue.toInt()} ETB",
-                  color = GahwaGold,
-                  fontSize = 15.sp,
-                  fontWeight = FontWeight.ExtraBold
-                )
-              }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Ranked List of all sold items
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-              mostlySoldItems.forEachIndexed { index, item ->
-                val maxCount = topItem.quantitySold.coerceAtLeast(1)
-                val progress = item.quantitySold.toFloat() / maxCount
-
-                Box(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF1C110A))
-                    .padding(12.dp)
-                ) {
-                  Column {
-                    Row(
-                      modifier = Modifier.fillMaxWidth(),
-                      horizontalArrangement = Arrangement.SpaceBetween,
-                      verticalAlignment = Alignment.CenterVertically
-                    ) {
-                      Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
-                      ) {
-                        Text(
-                          text = "#${index + 1}",
-                          color = if (index == 0) GahwaGold else GahwaTextMuted,
-                          fontSize = 12.sp,
-                          fontWeight = FontWeight.Bold
-                        )
-                        Column {
-                          Text(
-                            text = item.name,
-                            color = GahwaTextPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                          )
-                          Text(
-                            text = "${item.category} • ${item.quantitySold} served",
-                            color = GahwaTextSecondary,
-                            fontSize = 11.sp
-                          )
-                        }
-                      }
-
-                      Text(
-                        text = "${item.totalRevenue.toInt()} ETB",
-                        color = GahwaGold,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.ExtraBold
-                      )
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    // Popularity bar
-                    LinearProgressIndicator(
-                      progress = { progress },
-                      modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp)),
-                      color = GahwaGold,
-                      trackColor = Color(0xFF2E1C13)
-                    )
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    item {
-      Spacer(modifier = Modifier.height(30.dp))
-    }
-  }
-}
-
-// -------------------------------------------------------------
 // Add & Edit Dialogs
 // -------------------------------------------------------------
 @Composable
@@ -3220,12 +2075,14 @@ private fun AddMenuItemDialog(
 private fun EditMenuItemDialog(
   item: MenuItem,
   onDismiss: () -> Unit,
-  onConfirm: (String, String, Double, String) -> Unit
+  onConfirm: (String, String, Double, String) -> Unit,
+  onDelete: () -> Unit
 ) {
   var name by remember { mutableStateOf(item.name) }
   var category by remember { mutableStateOf(item.category) }
   var priceStr by remember { mutableStateOf("${item.price.toInt()}") }
   var desc by remember { mutableStateOf(item.description) }
+  var confirmDelete by remember { mutableStateOf(false) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -3295,6 +2152,83 @@ private fun EditMenuItemDialog(
           ),
           modifier = Modifier.fillMaxWidth()
         )
+
+        HorizontalDivider(
+          modifier = Modifier.padding(top = 4.dp),
+          color = Color(0xFFDEC3A6)
+        )
+
+        if (!confirmDelete) {
+          OutlinedButton(
+            onClick = { confirmDelete = true },
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, Color(0xFFDC2626).copy(alpha = 0.65f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = GahwaRedText),
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(48.dp)
+              .testTag("delete_menu_item_button")
+          ) {
+            Icon(
+              imageVector = Icons.Default.Delete,
+              contentDescription = "Delete Menu Item",
+              modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = "Delete Menu Item • ሜኑ ሰርዝ",
+              fontWeight = FontWeight.Bold,
+              fontSize = 13.sp
+            )
+          }
+        } else {
+          Card(
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF2F2)),
+            border = BorderStroke(1.dp, Color(0xFFEF4444)),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Column(
+              modifier = Modifier.padding(12.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              Text(
+                text = "'${item.name}' ከሜኑ ዝርዝር እስከመጨረሻው ይሰረዝ? (Delete permanently?)",
+                color = GahwaRedText,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold
+              )
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                OutlinedButton(
+                  onClick = { confirmDelete = false },
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                ) {
+                  Text("ተው (Keep)", color = GahwaTextPrimary, fontWeight = FontWeight.SemiBold)
+                }
+                Button(
+                  onClick = onDelete,
+                  colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFDC2626),
+                    contentColor = Color.White
+                  ),
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("confirm_delete_menu_item_button")
+                ) {
+                  Text("አዎ ሰርዝ", fontWeight = FontWeight.Bold)
+                }
+              }
+            }
+          }
+        }
       }
       }
     },
@@ -3359,7 +2293,7 @@ private fun resolveCafeCategoryMeta(categoryRaw: String?, itemName: String): Caf
   return when {
     cat == "ትኩስ መጠጦች" ||
       (cat.isEmpty() && (n.contains("coffee") || n.contains("buna") || n.contains("tea") || n.contains("shai") ||
-        n.contains("macchiato") || n.contains("milk") || n.contains("kashir") || n.contains("pent") || n.contains("sprice"))) ->
+        n.contains("macchiato") || n.contains("milk") || n.contains("kashir") || n.contains("pent") || n.contains("አስፐሪስ"))) ->
       CafeCategoryMeta("hot_drinks", "Hot Drinks (ትኩስ መጠጦች)", Color(0xFFD97706))
 
     cat == "ቁርስ እና ፈጣን ምግብ" ||
@@ -3379,6 +2313,7 @@ private fun resolveCafeCategoryMeta(categoryRaw: String?, itemName: String): Caf
 
     cat == "ትኩስ ጁስ እና ለስላሳ መጠጦች" ||
       (cat.isEmpty() && (n.contains("juice") || n.contains("avocado") || n.contains("mango") || n.contains("telba") ||
+        n.contains("spris") || n.contains("sprice") ||
         n.contains("pineapple") || n.contains("habhab") || n.contains("punch") || n.contains("water") || n.contains("soft"))) ->
       CafeCategoryMeta("cold_drinks", "Juices & Cold (ጁስ እና ለስላሳ)", Color(0xFF16A34A))
 
@@ -3923,313 +2858,8 @@ fun IncomeDonutChartView(
   }
 }
 
-@Composable
-fun IncomeChartDialog(
-  orders: List<CafeOrder>,
-  menuItems: List<MenuItem> = emptyList(),
-  onDismiss: () -> Unit
-) {
-  Dialog(
-    onDismissRequest = onDismiss,
-    properties = DialogProperties(usePlatformDefaultWidth = false)
-  ) {
-    Card(
-      shape = RoundedCornerShape(24.dp),
-      colors = CardDefaults.cardColors(containerColor = Color.White),
-      elevation = CardDefaults.cardElevation(defaultElevation = 20.dp),
-      modifier = Modifier
-        .widthIn(max = 640.dp)
-        .fillMaxWidth(0.94f)
-        .padding(vertical = 16.dp)
-        .testTag("income_chart_modal_card")
-    ) {
-      Box(
-        modifier = Modifier
-          .verticalScroll(rememberScrollState())
-          .padding(20.dp)
-      ) {
-        IncomeDonutChartView(
-          orders = orders,
-          menuItems = menuItems,
-          initialTimeframe = IncomeTimeframe.DAILY,
-          isDialog = true,
-          onClose = onDismiss
-        )
-      }
-    }
-  }
-}
-
-@Composable
-private fun ManagerPasscodeScreen(
-  viewModel: CafeViewModel,
-  onNavigateBack: () -> Unit,
-  modifier: Modifier = Modifier
-) {
-  var pin by remember { mutableStateOf("") }
-  var isError by remember { mutableStateOf(false) }
-
-  BackHandler(onBack = onNavigateBack)
-
-  Box(
-    modifier = modifier
-      .fillMaxSize()
-      .background(GahwaCoffeeVignette),
-    contentAlignment = Alignment.Center
-  ) {
-    Column(
-      modifier = Modifier
-        .widthIn(max = 480.dp)
-        .fillMaxWidth()
-        .fillMaxHeight()
-        .verticalScroll(rememberScrollState())
-        .padding(horizontal = 24.dp, vertical = 20.dp),
-      horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-      // Top Navigation Bar
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        Box(
-          modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(HbWarmCream)
-            .border(1.dp, Color(0xFFDEC3A6), CircleShape)
-            .clickable { onNavigateBack() }
-            .testTag("manager_passcode_back_button"),
-          contentAlignment = Alignment.Center
-        ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-            contentDescription = "Return",
-            tint = HbDarkRoast,
-            modifier = Modifier.size(20.dp)
-          )
-        }
-
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(HbCaramel)
-            .padding(horizontal = 14.dp, vertical = 5.dp)
-        ) {
-          Text(
-            text = "የተጠበቀ ክፍል",
-            color = HbFrothWhite,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Bold
-          )
-        }
-      }
-
-      Spacer(modifier = Modifier.height(28.dp))
-
-      // Lock Shield Icon in clean solid container
-      Box(
-        modifier = Modifier
-          .size(68.dp)
-          .clip(CircleShape)
-          .background(HbCaramel)
-          .border(2.dp, HbDarkRoast, CircleShape),
-        contentAlignment = Alignment.Center
-      ) {
-        Icon(
-          imageVector = Icons.Default.Lock,
-          contentDescription = "Manager Security Lock",
-          tint = HbFrothWhite,
-          modifier = Modifier.size(32.dp)
-        )
-      }
-
-      Spacer(modifier = Modifier.height(20.dp))
-
-      Text(
-        text = "የስራ አስኪያጅ ክፍል",
-        color = HbDarkRoast,
-        fontSize = 28.sp,
-        fontWeight = FontWeight.ExtraBold,
-        textAlign = TextAlign.Center
-      )
-
-      Spacer(modifier = Modifier.height(6.dp))
-
-      Text(
-        text = "የስራ ሂደቶችን ለመክፈት ባለ 4-አሃዝ የሚስጥር ቁጥርዎን ያስገቡ",
-        color = HbCaramel,
-        fontSize = 13.5.sp,
-        textAlign = TextAlign.Center
-      )
-
-      Spacer(modifier = Modifier.height(26.dp))
-
-      // 4 PIN Dots
-      Row(
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        for (i in 0 until 4) {
-          val isFilled = i < pin.length
-          Box(
-            modifier = Modifier
-              .size(20.dp)
-              .clip(CircleShape)
-              .background(
-                if (isError) Color(0xFFEF4444)
-                else if (isFilled) HbCaramel
-                else Color(0xFFDEC3A6)
-              )
-              .border(
-                width = 1.5.dp,
-                color = if (isError) Color(0xFFEF4444) else if (isFilled) HbCaramel else Color(0xFFDEC3A6),
-                shape = CircleShape
-              )
-          )
-        }
-      }
-
-      if (isError) {
-        Spacer(modifier = Modifier.height(10.dp))
-        Text(
-          text = "Incorrect Passcode. Try again.",
-          color = Color(0xFFEF4444),
-          fontSize = 12.5.sp,
-          fontWeight = FontWeight.Medium
-        )
-      }
-
-      Spacer(modifier = Modifier.height(10.dp))
-
-      // Confidential badge
-      Box(
-        modifier = Modifier
-          .clip(RoundedCornerShape(8.dp))
-          .background(HbWarmCream)
-          .padding(horizontal = 14.dp, vertical = 5.dp)
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-          Icon(
-            imageVector = Icons.Default.Lock,
-            contentDescription = null,
-            tint = HbCaramel,
-            modifier = Modifier.size(13.dp)
-          )
-          Text(
-            text = "Authorized Personnel Only",
-            color = HbDarkRoast,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium
-          )
-        }
-      }
-
-      Spacer(modifier = Modifier.height(22.dp))
-
-      // Numeric Keypad
-      ManagerNumericKeypad(
-        onDigitClick = { digit ->
-          if (pin.length < 4) {
-            val newPin = pin + digit
-            pin = newPin
-            isError = false
-            if (newPin.length == 4) {
-              val success = viewModel.authenticateManager(newPin)
-              if (!success) {
-                isError = true
-                pin = ""
-              }
-            }
-          }
-        },
-        onBackspaceClick = {
-          if (pin.isNotEmpty()) {
-            pin = pin.dropLast(1)
-            isError = false
-          }
-        },
-        onClearClick = {
-          pin = ""
-          isError = false
-        }
-      )
-    }
-  }
-}
-
-@Composable
-private fun ManagerNumericKeypad(
-  onDigitClick: (String) -> Unit,
-  onBackspaceClick: () -> Unit,
-  onClearClick: () -> Unit,
-  modifier: Modifier = Modifier
-) {
-  val rows = listOf(
-    listOf("1", "2", "3"),
-    listOf("4", "5", "6"),
-    listOf("7", "8", "9"),
-    listOf("C", "0", "⌫")
-  )
-
-  Column(
-    modifier = modifier.fillMaxWidth(),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
-    horizontalAlignment = Alignment.CenterHorizontally
-  ) {
-    for (row in rows) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceEvenly
-      ) {
-        for (key in row) {
-          Box(
-            modifier = Modifier
-              .size(64.dp)
-              .clip(CircleShape)
-              .background(HbWarmCream)
-              .border(1.dp, Color(0xFFDEC3A6), CircleShape)
-              .clickable {
-                when (key) {
-                  "C" -> onClearClick()
-                  "⌫" -> onBackspaceClick()
-                  else -> onDigitClick(key)
-                }
-              },
-            contentAlignment = Alignment.Center
-          ) {
-            when (key) {
-              "⌫" -> Icon(
-                imageVector = Icons.AutoMirrored.Filled.Backspace,
-                contentDescription = "Backspace",
-                tint = HbDarkRoast,
-                modifier = Modifier.size(20.dp)
-              )
-              "C" -> Text(
-                text = "C",
-                color = HbCaramel,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
-              )
-              else -> Text(
-                text = key,
-                color = HbDarkRoast,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.SemiBold
-              )
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
 // -------------------------------------------------------------
-// Manager Staff Registration, Work Control & Password Reset Tab
+// Manager Staff Registration, Work Control & Approvals Tab
 // -------------------------------------------------------------
 @Composable
 private fun ManagerStaffManagementTabContent(
@@ -4240,6 +2870,7 @@ private fun ManagerStaffManagementTabContent(
   modifier: Modifier = Modifier
 ) {
   val registeredAccounts by viewModel.registeredAccounts.collectAsState()
+  val staffInvites by viewModel.staffInvites.collectAsState()
   val hasRegisteredManager by viewModel.hasRegisteredManager.collectAsState()
   val activeCafeId by viewModel.activeCafeId.collectAsState()
   val activeCafeName by viewModel.activeCafeName.collectAsState()
@@ -4250,11 +2881,19 @@ private fun ManagerStaffManagementTabContent(
   var searchQuery by remember { mutableStateOf("") }
   var selectedRoleFilter by remember { mutableStateOf("All") }
   var showAddStaffDialog by remember { mutableStateOf(false) }
+  var showCreateInviteDialog by remember { mutableStateOf(false) }
   var accountForWorkEdit by remember { mutableStateOf<RegisteredStaffAccount?>(null) }
   var accountToDelete by remember { mutableStateOf<RegisteredStaffAccount?>(null) }
 
-  val filteredAccounts = remember(registeredAccounts, searchQuery, selectedRoleFilter) {
+  val staffOnlyAccounts = remember(registeredAccounts) {
     registeredAccounts.filter { acc ->
+      val rl = acc.role.lowercase()
+      !rl.contains("manager") && !acc.role.contains("ስራ አስኪያጅ")
+    }
+  }
+
+  val filteredAccounts = remember(staffOnlyAccounts, searchQuery, selectedRoleFilter) {
+    staffOnlyAccounts.filter { acc ->
       val matchesSearch = searchQuery.isBlank() ||
         acc.fullName.contains(searchQuery, ignoreCase = true) ||
         acc.phone.contains(searchQuery, ignoreCase = true) ||
@@ -4263,7 +2902,6 @@ private fun ManagerStaffManagementTabContent(
 
       val roleLower = acc.role.lowercase()
       val matchesFilter = when (selectedRoleFilter) {
-        "Manager" -> roleLower.contains("manager") || roleLower.contains("ስራ አስኪያጅ")
         "Waiter" -> roleLower.contains("wait") || roleLower.contains("አስተናጋጅ")
         "Cashier" -> roleLower.contains("cashier") || roleLower.contains("ገንዘብ") || roleLower.contains("ካሼር")
         "Chef" -> roleLower.contains("chef") || roleLower.contains("kitchen") || roleLower.contains("ማብሰያ") || roleLower.contains("ሼፍ")
@@ -4271,15 +2909,12 @@ private fun ManagerStaffManagementTabContent(
       }
       matchesSearch && matchesFilter
     }.sortedWith(
-      compareByDescending<RegisteredStaffAccount> {
-        !it.isApproved && !(it.role.lowercase().contains("manager") || it.role.contains("ስራ አስኪያጅ"))
-      }
-        .thenByDescending { it.role.lowercase().contains("manager") || it.role.contains("ስራ አስኪያጅ") }
+      compareByDescending<RegisteredStaffAccount> { !it.isApproved }
         .thenBy { it.fullName }
     )
   }
 
-  val roleFilters = listOf("All", "Manager", "Waiter", "Cashier", "Chef")
+  val roleFilters = listOf("All", "Waiter", "Cashier", "Chef")
   val dateTimeFmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.US) }
 
   AdaptiveContainer(modifier = modifier.fillMaxSize()) { paneSpec ->
@@ -4341,10 +2976,8 @@ private fun ManagerStaffManagementTabContent(
 
           Spacer(modifier = Modifier.height(12.dp))
 
-          val pendingStaffCount = registeredAccounts.count { acc ->
-            val rl = acc.role.lowercase()
-            !(rl.contains("manager") || acc.role.contains("ስራ አስኪያጅ")) && !acc.isApproved
-          }
+          val pendingStaffCount = staffOnlyAccounts.count { !it.isApproved }
+          val approvedStaffCount = staffOnlyAccounts.count { it.isApproved }
 
           Row(
             modifier = Modifier
@@ -4359,7 +2992,7 @@ private fun ManagerStaffManagementTabContent(
                 .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
               Text(
-                text = "${registeredAccounts.size} Registered • ተመዝግበዋል",
+                text = "${staffOnlyAccounts.size} Staff • ሰራተኞች",
                 color = HbFrothWhite,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
@@ -4369,17 +3002,13 @@ private fun ManagerStaffManagementTabContent(
             Box(
               modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
-                .background(if (hasRegisteredManager) Color(0xFFDCFCE7) else Color(0xFFFEF3C7))
-                .border(
-                  1.dp,
-                  if (hasRegisteredManager) Color(0xFF86EFAC) else Color(0xFFFCD34D),
-                  RoundedCornerShape(10.dp)
-                )
+                .background(Color(0xFFDCFCE7))
+                .border(1.dp, Color(0xFF86EFAC), RoundedCornerShape(10.dp))
                 .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
               Text(
-                text = if (hasRegisteredManager) "Manager: Active" else "Manager: Slot Open",
-                color = if (hasRegisteredManager) Color(0xFF15803D) else Color(0xFFB45309),
+                text = "$approvedStaffCount Approved",
+                color = Color(0xFF15803D),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
               )
@@ -4407,7 +3036,7 @@ private fun ManagerStaffManagementTabContent(
       }
     }
 
-    // 1b. Cafe Workspace & Team Join Code Card (2 Staff Onboarding Paths)
+    // 1b. Cafe Workspace & Unique Personal Single-Use Staff Invite Codes
     item {
       Card(
         shape = RoundedCornerShape(16.dp),
@@ -4428,7 +3057,7 @@ private fun ManagerStaffManagementTabContent(
           ) {
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = "Cafe Join Code • የካፌ መለያ ኮድ",
+                text = "Personal Single-Use Staff Codes • ለእያንዳንዱ ሰራተኛ የተለየ ኮድ",
                 color = HbCaramel,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold
@@ -4444,78 +3073,159 @@ private fun ManagerStaffManagementTabContent(
               modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
                 .background(HbDarkRoast)
-                .padding(horizontal = 12.dp, vertical = 7.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
               Text(
-                text = activeCafeId.ifBlank { "PENDING SYNC" },
+                text = "ID: ${activeCafeId.ifBlank { "PENDING" }}",
                 color = HbWarmCream,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 1.sp,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
                 modifier = Modifier.testTag("manager_cafe_code_text")
               )
             }
           }
 
           Text(
-            text = "1) Fast (No Wait): Tap '+ Add' below with your staff's Google email — they sign in directly.\n2) Self-Sign-Up: Share this Join Code with staff, then approve requests here.",
+            text = "Shared team codes are disabled. Create a unique 1-time invite code per staff member (or add them directly with '+ Add' below).",
             color = GahwaTextSecondary,
             fontSize = 11.5.sp,
             lineHeight = 16.sp
           )
 
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+          Button(
+            onClick = { showCreateInviteDialog = true },
+            enabled = activeCafeId.isNotBlank(),
+            colors = ButtonDefaults.buttonColors(containerColor = HbCaramel, contentColor = HbFrothWhite),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(48.dp)
+              .testTag("generate_staff_invite_btn")
           ) {
-            OutlinedButton(
-              onClick = {
-                if (activeCafeId.isNotBlank()) {
-                  clipboardManager.setText(AnnotatedString(activeCafeId))
-                  scope.launch {
-                    snackbarHostState.showSnackbar("Copied Cafe Join Code: $activeCafeId")
-                  }
-                }
-              },
-              enabled = activeCafeId.isNotBlank(),
-              border = BorderStroke(1.dp, HbCaramel),
-              shape = RoundedCornerShape(10.dp),
-              modifier = Modifier
-                .weight(1f)
-                .height(48.dp)
-                .testTag("copy_cafe_code_btn")
-            ) {
-              Icon(Icons.Default.ContentCopy, contentDescription = "Copy Cafe Join Code", tint = HbCaramel, modifier = Modifier.size(16.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text("Copy Code", color = HbDarkRoast, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-            }
+            Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(17.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Generate Personal Invite Code • የተለየ ኮድ ፍጠር", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+          }
 
-            Button(
-              onClick = {
-                if (activeCafeId.isNotBlank()) {
-                  val cafeTitle = activeCafeName.ifBlank { "Gahwa Cafe" }
-                  val shareText = "Join $cafeTitle on Gahwa Cafe!\n\nCafe Join Code: $activeCafeId\n\nOpen the app -> Sign up -> select your role -> enter this code and tap Sign up with Google."
-                  val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "$cafeTitle Team Invite")
-                    putExtra(Intent.EXTRA_TEXT, shareText)
+          if (staffInvites.isNotEmpty()) {
+            HorizontalDivider(color = Color(0xFFDEC3A6))
+            Text(
+              text = "Generated Invites (${staffInvites.size})",
+              color = HbDarkRoast,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Bold
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              staffInvites.forEach { invite ->
+                val isUsed = invite.isUsed
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isUsed) Color(0xFFF3F4F6) else HbWarmCream)
+                    .border(
+                      1.dp,
+                      if (isUsed) Color(0xFFD1D5DB) else Color(0xFFDEC3A6),
+                      RoundedCornerShape(10.dp)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .testTag("staff_invite_row_${invite.code}"),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                      Text(
+                        text = invite.code,
+                        color = if (isUsed) Color(0xFF6B7280) else HbDarkRoast,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.6.sp
+                      )
+                      Box(
+                        modifier = Modifier
+                          .clip(RoundedCornerShape(6.dp))
+                          .background(if (isUsed) Color(0xFFE5E7EB) else Color(0xFFDCFCE7))
+                          .padding(horizontal = 6.dp, vertical = 2.dp)
+                      ) {
+                        Text(
+                          text = if (isUsed) "Used" else "1-Time Active",
+                          color = if (isUsed) Color(0xFF4B5563) else Color(0xFF15803D),
+                          fontSize = 10.sp,
+                          fontWeight = FontWeight.Bold
+                        )
+                      }
+                    }
+                    Text(
+                      text = "${invite.staffName} • ${invite.assignedRole}",
+                      color = GahwaTextSecondary,
+                      fontSize = 11.sp,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis
+                    )
+                    if (isUsed && invite.usedByEmail.isNotBlank()) {
+                      Text(
+                        text = "Redeemed by ${invite.usedByEmail}",
+                        color = Color(0xFF6B7280),
+                        fontSize = 10.sp
+                      )
+                    }
                   }
-                  runCatching {
-                    context.startActivity(Intent.createChooser(intent, "Share Cafe Join Code"))
+
+                  if (!isUsed) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                      IconButton(
+                        onClick = {
+                          clipboardManager.setText(AnnotatedString(invite.code))
+                          scope.launch {
+                            snackbarHostState.showSnackbar("Copied ${invite.staffName}'s code: ${invite.code}")
+                          }
+                        },
+                        modifier = Modifier
+                          .size(40.dp)
+                          .testTag("copy_invite_btn_${invite.code}")
+                      ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy invite code", tint = HbCaramel, modifier = Modifier.size(18.dp))
+                      }
+                      IconButton(
+                        onClick = {
+                          val cafeTitle = activeCafeName.ifBlank { "Gahwa Cafe" }
+                          val shareText = "Hi ${invite.staffName}, join $cafeTitle (${invite.assignedRole}).\n\nYour personal 1-time Invite Code: ${invite.code}\n\nOpen Gahwa Cafe -> Sign up -> select ${invite.assignedRole} -> enter this code and sign up with Google."
+                          val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "$cafeTitle Personal Invite Code")
+                            putExtra(Intent.EXTRA_TEXT, shareText)
+                          }
+                          runCatching {
+                            context.startActivity(Intent.createChooser(intent, "Share Personal Invite Code"))
+                          }
+                        },
+                        modifier = Modifier
+                          .size(40.dp)
+                          .testTag("share_invite_btn_${invite.code}")
+                      ) {
+                        Icon(Icons.Default.Share, contentDescription = "Share invite code", tint = HbDarkRoast, modifier = Modifier.size(18.dp))
+                      }
+                      IconButton(
+                        onClick = {
+                          viewModel.revokeStaffInvite(invite.code)
+                          scope.launch {
+                            snackbarHostState.showSnackbar("Revoked invite ${invite.code}")
+                          }
+                        },
+                        modifier = Modifier
+                          .size(40.dp)
+                          .testTag("revoke_invite_btn_${invite.code}")
+                      ) {
+                        Icon(Icons.Default.Delete, contentDescription = "Revoke invite code", tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
+                      }
+                    }
                   }
                 }
-              },
-              enabled = activeCafeId.isNotBlank(),
-              colors = ButtonDefaults.buttonColors(containerColor = HbCaramel, contentColor = HbFrothWhite),
-              shape = RoundedCornerShape(10.dp),
-              modifier = Modifier
-                .weight(1f)
-                .height(48.dp)
-                .testTag("share_cafe_code_btn")
-            ) {
-              Icon(Icons.Default.Share, contentDescription = "Share Team Invite", modifier = Modifier.size(16.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text("Share Invite", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+              }
             }
           }
         }
@@ -4658,7 +3368,6 @@ private fun ManagerStaffManagementTabContent(
         val verifiedByCashierOrders = orders.filter {
           it.cashierVerified && (it.cashierVerifiedBy?.contains(account.fullName.substringBefore(" "), ignoreCase = true) == true)
         }
-        val kitchenReadyOrServed = orders.count { it.status == OrderStatus.READY || it.status == OrderStatus.SERVED }
 
         val workSummaryText = when {
           isManager -> "Cafe Operations & Full Portal Control • ሙሉ ስራ አስኪያጅ ቁጥጥር"
@@ -4673,7 +3382,7 @@ private fun ManagerStaffManagementTabContent(
             val verTotal = verifiedByCashierOrders.sumOf { it.total }.toInt()
             "Verified Payments: $verCount Orders ($verTotal ETB)"
           }
-          isChef -> "Kitchen Prep • $kitchenReadyOrServed Orders Prepared/Ready"
+          isChef -> "Kitchen Prep & Barista Station • የወጥ ቤት ዝግጅት"
           else -> account.role
         }
 
@@ -4907,42 +3616,44 @@ private fun ManagerStaffManagementTabContent(
               }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            if (!isManager) {
+              Spacer(modifier = Modifier.height(10.dp))
 
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              OutlinedButton(
-                onClick = { accountForWorkEdit = account },
-                border = BorderStroke(1.dp, HbCaramel),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                modifier = Modifier
-                  .weight(1f)
-                  .height(48.dp)
-                  .testTag("edit_work_btn_${account.id}")
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
               ) {
-                Icon(Icons.Default.Work, contentDescription = null, tint = HbCaramel, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Work / Role", color = HbDarkRoast, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-              }
+                OutlinedButton(
+                  onClick = { accountForWorkEdit = account },
+                  border = BorderStroke(1.dp, HbCaramel),
+                  shape = RoundedCornerShape(10.dp),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                  modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("edit_work_btn_${account.id}")
+                ) {
+                  Icon(Icons.Default.Work, contentDescription = null, tint = HbCaramel, modifier = Modifier.size(16.dp))
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text("Work / Role", color = HbDarkRoast, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                }
 
-              IconButton(
-                onClick = { accountToDelete = account },
-                modifier = Modifier
-                  .size(48.dp)
-                  .clip(RoundedCornerShape(10.dp))
-                  .background(Color(0xFFFEE2E2))
-                  .testTag("delete_user_btn_${account.id}")
-              ) {
-                Icon(
-                  imageVector = Icons.Default.Delete,
-                  contentDescription = "Remove user",
-                  tint = Color(0xFFDC2626),
-                  modifier = Modifier.size(20.dp)
-                )
+                IconButton(
+                  onClick = { accountToDelete = account },
+                  modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFFFEE2E2))
+                    .testTag("delete_user_btn_${account.id}")
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Remove user",
+                    tint = Color(0xFFDC2626),
+                    modifier = Modifier.size(20.dp)
+                  )
+                }
               }
             }
           }
@@ -5156,8 +3867,7 @@ private fun ManagerStaffManagementTabContent(
     val roleOptions = listOf(
       "Waitstaff / አስተናጋጅ",
       "Cashier / ገንዘብ ያዥ",
-      "Chef / Barista / ማብሰያ",
-      "Manager / ስራ አስኪያጅ"
+      "Chef / Barista / ማብሰያ"
     )
 
     AlertDialog(
@@ -5224,23 +3934,16 @@ private fun ManagerStaffManagementTabContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
           ) {
             roleOptions.forEach { roleOpt ->
-              val isManagerOpt = roleOpt.lowercase().contains("manager")
-              val isLockedManager = isManagerOpt && hasRegisteredManager
               val shortLabel = when {
-                isManagerOpt -> if (isLockedManager) "Manager (Taken)" else "Manager"
                 roleOpt.contains("Waitstaff") -> "Waiter"
                 roleOpt.contains("Cashier") -> "Cashier"
                 else -> "Chef"
               }
               FilterChip(
-                selected = newRole == roleOpt && !isLockedManager,
+                selected = newRole == roleOpt,
                 onClick = {
-                  if (isLockedManager) {
-                    errMsg = "አንድ ስራ አስኪያጅ ብቻ መመዝገብ ይችላል (Only 1 Manager allowed)"
-                  } else {
-                    newRole = roleOpt
-                    errMsg = null
-                  }
+                  newRole = roleOpt
+                  errMsg = null
                 },
                 label = { Text(shortLabel, fontSize = 11.5.sp) }
               )
@@ -5358,165 +4061,116 @@ private fun ManagerStaffManagementTabContent(
       }
     )
   }
-}
 
-// -------------------------------------------------------------
-// Change Waiter PIN Dialog
-// -------------------------------------------------------------
-@Composable
-private fun ChangeWaiterPinDialog(
-  waiter: WaiterProfile,
-  onDismiss: () -> Unit,
-  onSavePin: (String) -> Unit,
-  onResetPin: () -> Unit
-) {
-  var newPin by remember { mutableStateOf("") }
-  var confirmPin by remember { mutableStateOf("") }
-  var errorMessage by remember { mutableStateOf<String?>(null) }
-  var isPinVisible by remember { mutableStateOf(false) }
+  // Dialog 5: Generate Unique Personal Single-Use Staff Invite Code
+  if (showCreateInviteDialog) {
+    var inviteStaffName by remember { mutableStateOf("") }
+    var inviteRole by remember { mutableStateOf("Waitstaff / አስተናጋጅ") }
+    var inviteSection by remember { mutableStateOf("ውስጥ") }
+    var inviteError by remember { mutableStateOf<String?>(null) }
 
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    containerColor = GahwaDialogBg,
-    title = {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-          modifier = Modifier
-            .size(38.dp)
-            .clip(CircleShape)
-            .background(HbCaramel),
-          contentAlignment = Alignment.Center
-        ) {
-          Icon(
-            imageVector = Icons.Default.Lock,
-            contentDescription = null,
-            tint = HbFrothWhite,
-            modifier = Modifier.size(20.dp)
-          )
+    val inviteRoles = listOf(
+      "Waitstaff / አስተናጋጅ",
+      "Cashier / ገንዘብ ያዥ",
+      "Chef / Barista / ማብሰያ"
+    )
+
+    AlertDialog(
+      onDismissRequest = { showCreateInviteDialog = false },
+      containerColor = GahwaDialogBg,
+      shape = RoundedCornerShape(20.dp),
+      title = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Default.Security, contentDescription = null, tint = HbCaramel)
+          Spacer(modifier = Modifier.width(8.dp))
+          Text("New Personal Code • የተለየ ኮድ", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = HbDarkRoast)
         }
-        Spacer(modifier = Modifier.width(10.dp))
-        Column {
-          Text(
-            text = "የአስተናጋጅ PIN መቀየሪያ",
-            fontWeight = FontWeight.Bold,
-            color = HbDarkRoast,
-            fontSize = 17.sp
-          )
-          Text(
-            text = "${waiter.name} (${waiter.section})",
-            color = HbCaramel,
-            fontSize = 12.sp
-          )
-        }
-      }
-    },
-    text = {
-      ProvideSafeTextToolbar {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .verticalScroll(rememberScrollState())
-      ) {
-        Text(
-          text = "አሁን የሚሰራው PIN: ${waiter.pin}",
-          color = Color(0xFF7A4A2B),
-          fontSize = 12.sp,
-          fontWeight = FontWeight.Medium
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-
-        OutlinedTextField(
-          value = newPin,
-          onValueChange = {
-            newPin = it
-            errorMessage = null
-          },
-          label = { Text("አዲስ ባለ 4 አሃዝ PIN") },
-          visualTransformation = if (isPinVisible) VisualTransformation.None else PasswordVisualTransformation(),
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-          trailingIcon = {
-            IconButton(onClick = { isPinVisible = !isPinVisible }) {
-              Icon(
-                imageVector = if (isPinVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                contentDescription = null,
-                tint = HbCaramel
-              )
+      },
+      text = {
+        ProvideSafeTextToolbar {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+              text = "Generates a unique single-use code (GHW-XXXX-XXXX) locked to one person & role. Once used, it cannot be reused.",
+              color = GahwaTextSecondary,
+              fontSize = 11.5.sp,
+              lineHeight = 16.sp
+            )
+            OutlinedTextField(
+              value = inviteStaffName,
+              onValueChange = { inviteStaffName = it; inviteError = null },
+              label = { Text("Staff Member Name • የሰራተኛ ስም") },
+              singleLine = true,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("invite_staff_name_input")
+            )
+            Text("Assigned Role (የስራ ዘርፍ):", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = HbDarkRoast)
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              inviteRoles.forEach { rOpt ->
+                val shortLabel = when {
+                  rOpt.contains("Waitstaff") -> "Waiter"
+                  rOpt.contains("Cashier") -> "Cashier"
+                  else -> "Chef"
+                }
+                FilterChip(
+                  selected = inviteRole == rOpt,
+                  onClick = { inviteRole = rOpt },
+                  label = { Text(shortLabel, fontSize = 11.5.sp) }
+                )
+              }
             }
-          },
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("dialog_new_waiter_pin"),
-          singleLine = true
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        OutlinedTextField(
-          value = confirmPin,
-          onValueChange = {
-            confirmPin = it
-            errorMessage = null
-          },
-          label = { Text("አዲሱን PIN ያረጋግጡ") },
-          visualTransformation = if (isPinVisible) VisualTransformation.None else PasswordVisualTransformation(),
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("dialog_confirm_waiter_pin"),
-          singleLine = true
-        )
-
-        errorMessage?.let { msg ->
-          Spacer(modifier = Modifier.height(6.dp))
-          Text(
-            text = msg,
-            color = Color(0xFFDC2626),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium
-          )
+            if (inviteRole.contains("Waitstaff")) {
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("ውስጥ", "ውጪ").forEach { sec ->
+                  FilterChip(
+                    selected = inviteSection == sec,
+                    onClick = { inviteSection = sec },
+                    label = { Text(sec, fontSize = 11.5.sp) }
+                  )
+                }
+              }
+            }
+            inviteError?.let {
+              Text(text = it, color = Color(0xFFDC2626), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+          }
         }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        OutlinedButton(
-          onClick = onResetPin,
-          colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFDC2626)),
-          border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFCA5A5)),
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(10.dp)
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            viewModel.createStaffInvite(
+              staffName = inviteStaffName,
+              assignedRole = inviteRole,
+              waiterSection = inviteSection,
+              onSuccess = { created ->
+                showCreateInviteDialog = false
+                clipboardManager.setText(AnnotatedString(created.code))
+                scope.launch {
+                  snackbarHostState.showSnackbar("Created & copied code ${created.code} for ${created.staffName}")
+                }
+              },
+              onError = { err -> inviteError = err }
+            )
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = HbCaramel, contentColor = HbFrothWhite),
+          modifier = Modifier.testTag("confirm_create_invite_btn")
         ) {
-          Text("ወደ ነባሪ PIN መልስ (Reset)")
+          Text("Create Code")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showCreateInviteDialog = false }) {
+          Text("Cancel", color = HbDarkRoast)
         }
       }
-      }
-    },
-    confirmButton = {
-      Button(
-        onClick = {
-          val clean = newPin.trim()
-          if (clean.length < 4) {
-            errorMessage = "PIN ቢያንስ 4 አሃዝ መሆን አለበት!"
-            return@Button
-          }
-          if (clean != confirmPin.trim()) {
-            errorMessage = "የተመዘገቡት PIN ቁጥሮች አይመሳሰሉም!"
-            return@Button
-          }
-          onSavePin(clean)
-        },
-        colors = ButtonDefaults.buttonColors(containerColor = HbCaramel, contentColor = HbFrothWhite),
-        modifier = Modifier.testTag("save_waiter_pin_dialog_btn")
-      ) {
-        Text("ቀይር (Save PIN)")
-      }
-    },
-    dismissButton = {
-      TextButton(onClick = onDismiss) {
-        Text("ሰርዝ", color = HbDarkRoast)
-      }
-    },
-    shape = RoundedCornerShape(20.dp)
-  )
+    )
+  }
 }
 
 // -------------------------------------------------------------
@@ -5900,12 +4554,10 @@ private fun ExportPdfReportDialog(
 private fun ManagerNotificationsDialog(
   alerts: List<LowStockAlert>,
   pendingApprovalAccounts: List<RegisteredStaffAccount>,
-  resetRequestAccounts: List<RegisteredStaffAccount>,
   onDismiss: () -> Unit,
   onRestockClick: () -> Unit,
   onDismissAlert: (String) -> Unit,
   onDismissAllAlerts: () -> Unit,
-  onGoToPasswordReset: () -> Unit,
   onApproveStaff: (RegisteredStaffAccount) -> Unit
 ) {
   val sortedAlerts = remember(alerts) {
@@ -5915,7 +4567,7 @@ private fun ManagerNotificationsDialog(
     )
   }
 
-  val hasAnyNotifications = alerts.isNotEmpty() || pendingApprovalAccounts.isNotEmpty() || resetRequestAccounts.isNotEmpty()
+  val hasAnyNotifications = alerts.isNotEmpty() || pendingApprovalAccounts.isNotEmpty()
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -5953,7 +4605,6 @@ private fun ManagerNotificationsDialog(
             val summaryParts = buildList {
               if (alerts.isNotEmpty()) add("${alerts.size} stock")
               if (pendingApprovalAccounts.isNotEmpty()) add("${pendingApprovalAccounts.size} approval")
-              if (resetRequestAccounts.isNotEmpty()) add("${resetRequestAccounts.size} reset")
             }
             Text(
               text = if (summaryParts.isEmpty()) "All clear" else summaryParts.joinToString(" • "),
@@ -6161,59 +4812,6 @@ private fun ManagerNotificationsDialog(
                       .testTag("notification_approve_btn_${account.id}")
                   ) {
                     Text("Approve", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                  }
-                }
-              }
-            }
-          }
-
-          if (resetRequestAccounts.isNotEmpty()) {
-            item {
-              Spacer(modifier = Modifier.height(4.dp))
-              Text(
-                text = "የይለፍ ቃል ዳግም ማስጀመሪያ ጥያቄዎች (Password Resets)",
-                color = Color(0xFF9A3412),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-              )
-            }
-
-            items(resetRequestAccounts, key = { "pw_${it.id}" }) { account ->
-              Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF7ED)),
-                border = BorderStroke(1.dp, Color(0xFFFDBA74)),
-                modifier = Modifier.fillMaxWidth()
-              ) {
-                Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = account.fullName,
-                      color = HbDarkRoast,
-                      fontWeight = FontWeight.Bold,
-                      fontSize = 13.sp
-                    )
-                    Text(
-                      text = "${account.role} • Password reset requested",
-                      color = Color(0xFF9A3412),
-                      fontSize = 11.sp
-                    )
-                  }
-                  Spacer(modifier = Modifier.width(8.dp))
-                  Button(
-                    onClick = onGoToPasswordReset,
-                    colors = ButtonDefaults.buttonColors(containerColor = HbCaramel, contentColor = Color.White),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.height(34.dp)
-                  ) {
-                    Text("Reset", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                   }
                 }
               }

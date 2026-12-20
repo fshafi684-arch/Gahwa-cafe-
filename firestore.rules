@@ -260,6 +260,26 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidStaffInviteCodeFormat(code) {
+      return code is string && code.matches('^GHW-[A-Z0-9]{4}-[A-Z0-9]{4}$');
+    }
+
+    function isValidStaffInvite(data) {
+      return isValidStaffInviteCodeFormat(data.code) &&
+             isValidCafeId(data.cafeId) &&
+             (!('cafeName' in data) || (data.cafeName is string && data.cafeName.size() <= 100)) &&
+             data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 100 &&
+             data.assignedRole is string && data.assignedRole.size() >= 1 && data.assignedRole.size() <= 80 &&
+             (!('waiterSection' in data) || (data.waiterSection is string && data.waiterSection.size() <= 40)) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.status in ['unused', 'used'] &&
+             data.usedByUid is string && data.usedByUid.size() <= 128 &&
+             data.usedByEmail is string && data.usedByEmail.size() <= 150 &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     match /app_devices/{deviceId} {
       // Customer can check their own device doc or an unclaimed pre-allowed device ID created in Firebase Console
       allow get: if isSignedIn() && isValidDeviceId(deviceId) && (
@@ -430,6 +450,42 @@ service cloud.firestore {
       );
     }
 
+    match /staff_invites/{inviteCode} {
+      // Any authenticated user can look up a single personal invite by exact code;
+      // only the cafe's approved Manager can list all invites for their cafe.
+      allow get: if isSignedIn() && isValidStaffInviteCodeFormat(inviteCode);
+      allow list: if isSignedIn() && isApprovedManagerForCafe(resource.data.cafeId);
+      allow create: if isSignedIn() && isValidStaffInviteCodeFormat(inviteCode) &&
+        !exists(/databases/$(database)/documents/staff_invites/$(inviteCode)) &&
+        isValidStaffInvite(incoming()) &&
+        incoming().code == inviteCode &&
+        isApprovedManagerForCafe(incoming().cafeId) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().status == 'unused' &&
+        incoming().usedByUid == '' &&
+        incoming().usedByEmail == '' &&
+        incoming().keys().hasAll(['code', 'cafeId', 'cafeName', 'staffName', 'assignedRole', 'waiterSection', 'createdByUid', 'status', 'usedByUid', 'usedByEmail', 'createdAtMs', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['code', 'cafeId', 'cafeName', 'staffName', 'assignedRole', 'waiterSection', 'createdByUid', 'status', 'usedByUid', 'usedByEmail', 'createdAtMs', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidStaffInviteCodeFormat(inviteCode) &&
+        isValidStaffInvite(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().cafeId == existing().cafeId &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAtMs == existing().createdAtMs &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().keys().hasOnly(['code', 'cafeId', 'cafeName', 'staffName', 'assignedRole', 'waiterSection', 'createdByUid', 'status', 'usedByUid', 'usedByEmail', 'createdAtMs', 'createdAt', 'updatedAt']) && (
+          isApprovedManagerForCafe(existing().cafeId) ||
+          (
+            existing().status == 'unused' &&
+            incoming().status == 'used' &&
+            incoming().usedByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedByUid', 'usedByEmail', 'updatedAt'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidStaffInviteCodeFormat(inviteCode) &&
+        isApprovedManagerForCafe(existing().cafeId);
+    }
+
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) && (
         resource == null ||
@@ -472,10 +528,8 @@ service cloud.firestore {
           (existing().userId == request.auth.uid && isSameCafe(existing().cafeId)) ||
           isApprovedOrderTeamForCafe(existing().cafeId)
         );
-      allow delete: if isSignedIn() && isValidId(orderId) && (
-        (existing().userId == request.auth.uid && isSameCafe(existing().cafeId)) ||
-        isApprovedManagerForCafe(existing().cafeId)
-      );
+      allow delete: if isSignedIn() && isValidId(orderId) &&
+        isApprovedCashierForCafe(existing().cafeId);
     }
 
     match /bank_deposits/{depositId} {
@@ -561,10 +615,8 @@ service cloud.firestore {
           (existing().userId == request.auth.uid && isSameCafe(existing().cafeId) && incoming().status in ['ISSUED', 'WAITER_COLLECTED']) ||
           isApprovedCashierOrManagerForCafe(existing().cafeId)
         );
-      allow delete: if isSignedIn() && isValidId(recordId) && (
-        (existing().userId == request.auth.uid && isSameCafe(existing().cafeId)) ||
-        isApprovedManagerForCafe(existing().cafeId)
-      );
+      allow delete: if isSignedIn() && isValidId(recordId) &&
+        isApprovedCashierForCafe(existing().cafeId);
     }
 
     match /shift_reconciliations/{reconId} {

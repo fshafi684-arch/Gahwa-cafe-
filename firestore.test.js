@@ -1228,5 +1228,86 @@ test("Multi-cafe isolation: separate cafes share the APK independently and canno
   await assertSucceeds(mgrADb.collection("shift_reconciliations").where("cafeId", "==", CAFE_A_ID).get());
 });
 
+test("Cashier-only order deletion and unique single-use personal staff invites", async () => {
+  const MGR = "mgr_del_test";
+  const WAITER = "waiter_del_test";
+  const CASHIER = "cashier_del_test";
+  const OTHER_STAFF = "other_staff_invite_test";
+  const INVITE_CODE = "GHW-8K2M-9P4Q";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await seedCafeWorkspace(db, CAFE_A_ID, "Bole Gahwa", MGR);
+    await db.collection("users").doc(MGR).set({
+      cafeId: CAFE_A_ID, cafeName: "Bole Gahwa", userId: MGR,
+      fullName: "Mgr", email: "mgr@cafe.com", phone: "0911000001",
+      role: "Manager / ስራ አስኪያጅ", isManager: true, approvalStatus: "approved",
+      createdAt: pastTs(), updatedAt: pastTs(),
+    });
+    await db.collection("users").doc(WAITER).set({
+      cafeId: CAFE_A_ID, cafeName: "Bole Gahwa", userId: WAITER,
+      fullName: "Waiter", email: "waiter@cafe.com", phone: "0911000002",
+      role: "Waitstaff / አስተናጋጅ", isManager: false, approvalStatus: "approved",
+      createdAt: pastTs(), updatedAt: pastTs(),
+    });
+    await db.collection("users").doc(CASHIER).set({
+      cafeId: CAFE_A_ID, cafeName: "Bole Gahwa", userId: CASHIER,
+      fullName: "Cashier", email: "cashier@cafe.com", phone: "0911000003",
+      role: "Cashier / ገንዘብ ያዥ", isManager: false, approvalStatus: "approved",
+      createdAt: pastTs(), updatedAt: pastTs(),
+    });
+  });
+
+  const mgrDb = testEnv.authenticatedContext(MGR, { email: "mgr@cafe.com", email_verified: true }).firestore();
+  const waiterDb = testEnv.authenticatedContext(WAITER, { email: "waiter@cafe.com", email_verified: true }).firestore();
+  const cashierDb = testEnv.authenticatedContext(CASHIER, { email: "cashier@cafe.com", email_verified: true }).firestore();
+  const otherDb = testEnv.authenticatedContext(OTHER_STAFF, { email: "newstaff@cafe.com", email_verified: true }).firestore();
+
+  // Waiter places an order
+  await assertSucceeds(
+    waiterDb.collection("orders").doc("ord_cashier_delete_check").set({
+      id: "ord_cashier_delete_check", cafeId: CAFE_A_ID, userId: WAITER,
+      status: "PREPARING", totalAmount: 100.0, cashierVerified: true, updatedAt: pastTs(),
+    })
+  );
+
+  // Waiter and Manager CANNOT delete the order; ONLY Cashier CAN delete it
+  await assertFails(waiterDb.collection("orders").doc("ord_cashier_delete_check").delete());
+  await assertFails(mgrDb.collection("orders").doc("ord_cashier_delete_check").delete());
+  await assertSucceeds(cashierDb.collection("orders").doc("ord_cashier_delete_check").delete());
+
+  // Waiter CANNOT create a personal staff invite; Manager CAN
+  await assertFails(
+    waiterDb.collection("staff_invites").doc(INVITE_CODE).set({
+      code: INVITE_CODE, cafeId: CAFE_A_ID, cafeName: "Bole Gahwa",
+      staffName: "New Staff", assignedRole: "Waitstaff / አስተናጋጅ", waiterSection: "ውስጥ",
+      createdByUid: WAITER, status: "unused", usedByUid: "", usedByEmail: "",
+      createdAtMs: 1700000000000, createdAt: pastTs(), updatedAt: pastTs(),
+    })
+  );
+  await assertSucceeds(
+    mgrDb.collection("staff_invites").doc(INVITE_CODE).set({
+      code: INVITE_CODE, cafeId: CAFE_A_ID, cafeName: "Bole Gahwa",
+      staffName: "New Staff", assignedRole: "Waitstaff / አስተናጋጅ", waiterSection: "ውስጥ",
+      createdByUid: MGR, status: "unused", usedByUid: "", usedByEmail: "",
+      createdAtMs: 1700000000000, createdAt: pastTs(), updatedAt: pastTs(),
+    })
+  );
+
+  // Staff redeems personal code once; second redemption MUST fail
+  await assertSucceeds(otherDb.collection("staff_invites").doc(INVITE_CODE).get());
+  await assertSucceeds(
+    otherDb.collection("staff_invites").doc(INVITE_CODE).update({
+      status: "used", usedByUid: OTHER_STAFF, usedByEmail: "newstaff@cafe.com", updatedAt: pastTs(),
+    })
+  );
+  await assertFails(
+    waiterDb.collection("staff_invites").doc(INVITE_CODE).update({
+      status: "used", usedByUid: WAITER, usedByEmail: "waiter@cafe.com", updatedAt: pastTs(),
+    })
+  );
+});
+
+
 
 

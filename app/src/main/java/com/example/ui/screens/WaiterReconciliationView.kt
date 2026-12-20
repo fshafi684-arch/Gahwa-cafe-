@@ -75,19 +75,26 @@ import com.example.ui.theme.AdaptiveContainer
 import com.example.ui.theme.GahwaAmberBg
 import com.example.ui.theme.GahwaAmberBorder
 import com.example.ui.theme.GahwaAmberText
-import com.example.ui.theme.GahwaGreen
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import com.example.model.ShiftReconciliationSyncState
+import com.example.model.ShiftSubmitResult
+import com.example.model.buildReconciliationId
+import com.example.model.doesWaiterMatch
+import com.example.model.effectivePaymentMethod
+import com.example.model.formatEtbAmount
+import com.example.model.isTimestampOnDate
+import com.example.model.todayDateLabel
 import com.example.ui.theme.GahwaGreenBg
 import com.example.ui.theme.GahwaGreenText
 import com.example.ui.theme.GahwaRedBg
 import com.example.ui.theme.GahwaRedText
 import com.example.ui.theme.GahwaTextMuted
 import com.example.ui.theme.GahwaTextSecondary
-import com.example.ui.theme.GahwaGreen
-import com.example.ui.theme.GahwaGreenBg
-import com.example.ui.theme.GahwaGreenText
-import com.example.ui.theme.GahwaRedBg
-import com.example.ui.theme.GahwaRedText
-import com.example.ui.theme.GahwaTextMuted
 import com.example.ui.theme.HbCaramel
 import com.example.ui.theme.HbDarkRoast
 import com.example.ui.theme.HbFrothWhite
@@ -106,51 +113,76 @@ fun WaiterReconciliationView(
 ) {
   val orders by viewModel.orders.collectAsState()
   val reconciliations by viewModel.shiftReconciliations.collectAsState()
+  val reconSyncStates by viewModel.shiftReconSyncStates.collectAsState()
   val allServeware by viewModel.servewareRecords.collectAsState()
   val coroutineScope = rememberCoroutineScope()
   val snackbarHostState = remember { SnackbarHostState() }
 
-  val waiterServeware = remember(allServeware, currentWaiter) {
-    allServeware.filter { doesServewareBelongToWaiter(it.waiterName, currentWaiter) }
+  val todayLabel = remember { todayDateLabel() }
+  val todayReconId = remember(todayLabel, currentWaiter.name) {
+    buildReconciliationId(todayLabel, currentWaiter.name)
   }
 
-  // Clean waiter name comparison
-  val cleanName = currentWaiter.name.takeWhile { it != '(' }.trim()
-  val waiterOrders = remember(orders, currentWaiter) {
+  val waiterServeware = remember(allServeware, currentWaiter, todayLabel) {
+    allServeware.filter {
+      isTimestampOnDate(it.createdAt, todayLabel) && doesWaiterMatch(it.waiterName, currentWaiter.name)
+    }
+  }
+
+  // Strictly today's orders for this exact waiter (no old days or substring cross-matches)
+  val waiterOrders = remember(orders, currentWaiter, todayLabel) {
     orders.filter {
-      it.waiterName.equals(currentWaiter.name, ignoreCase = true) ||
-        it.waiterName.contains(cleanName, ignoreCase = true) ||
-        currentWaiter.name.contains(it.waiterName, ignoreCase = true)
+      isTimestampOnDate(it.timestamp, todayLabel) && doesWaiterMatch(it.waiterName, currentWaiter.name)
     }
   }
 
   val paidOrders = waiterOrders.filter { it.paymentStatus == PaymentStatus.PAID }
   val unpaidOrders = waiterOrders.filter { it.paymentStatus != PaymentStatus.PAID }
 
-  val cashOrders = paidOrders.filter { it.paymentMethod == PaymentMethod.CASH }
-  val telebirrOrders = paidOrders.filter { it.paymentMethod == PaymentMethod.TELEBIRR }
-  val cbeOrders = paidOrders.filter { it.paymentMethod == PaymentMethod.CBE_BIRR }
+  val cashOrders = paidOrders.filter { effectivePaymentMethod(it) == PaymentMethod.CASH }
+  val telebirrOrders = paidOrders.filter { effectivePaymentMethod(it) == PaymentMethod.TELEBIRR }
+  val cbeOrders = paidOrders.filter { effectivePaymentMethod(it) == PaymentMethod.CBE_BIRR }
 
   val totalRevenue = paidOrders.sumOf { it.total }
   val cashRevenue = cashOrders.sumOf { it.total }
   val telebirrRevenue = telebirrOrders.sumOf { it.total }
   val cbeRevenue = cbeOrders.sumOf { it.total }
+  val unspecifiedPaidRevenue = (totalRevenue - (cashRevenue + telebirrRevenue + cbeRevenue)).coerceAtLeast(0.0)
   val takeawayFees = paidOrders.filter { it.isTakeaway }.sumOf { it.takeawayFee }
   val unpaidRevenue = unpaidOrders.sumOf { it.total }
 
-  val savedRecon = reconciliations[currentWaiter.name]
+  // Look up strictly TODAY's reconciliation so yesterday's closed shift never locks a new day
+  val savedRecon = remember(reconciliations, todayReconId, todayLabel, currentWaiter.name) {
+    reconciliations[todayReconId]?.takeIf { it.dateLabel == todayLabel }
+      ?: reconciliations.values.firstOrNull {
+        it.dateLabel == todayLabel && doesWaiterMatch(it.waiterName, currentWaiter.name)
+      }
+  }
   val isSubmitted = savedRecon?.isSubmitted == true
+  val syncState = savedRecon?.let { reconSyncStates[it.id] ?: ShiftReconciliationSyncState.IDLE }
+    ?: ShiftReconciliationSyncState.IDLE
 
-  var countedCashInput by remember(savedRecon, cashRevenue) {
+  var hasEditedCash by remember(todayReconId, isSubmitted) { mutableStateOf(false) }
+  var countedCashInput by remember(todayReconId, savedRecon?.id, isSubmitted) {
     mutableStateOf(
-      if (savedRecon != null) savedRecon.countedCash.toInt().toString()
-      else cashRevenue.toInt().toString()
+      if (savedRecon != null && isSubmitted) formatEtbAmount(savedRecon.countedCash)
+      else formatEtbAmount(cashRevenue)
     )
   }
-  var notesInput by remember(savedRecon) { mutableStateOf(savedRecon?.note ?: "") }
+  // Keep default prefill synced with live cash revenue only until the waiter manually edits it
+  androidx.compose.runtime.LaunchedEffect(cashRevenue, isSubmitted, hasEditedCash) {
+    if (!isSubmitted && !hasEditedCash) {
+      countedCashInput = formatEtbAmount(cashRevenue)
+    }
+  }
+  var notesInput by remember(todayReconId, savedRecon?.id, isSubmitted) {
+    mutableStateOf(savedRecon?.note ?: "")
+  }
 
-  val countedCash = countedCashInput.toDoubleOrNull() ?: 0.0
-  val discrepancy = countedCash - cashRevenue
+  val parsedCountedCash = countedCashInput.toDoubleOrNull()
+  val countedCash = (parsedCountedCash ?: 0.0).coerceAtLeast(0.0)
+  val discrepancy = kotlin.math.round((countedCash - cashRevenue) * 100.0) / 100.0
+  val hasUnpaidOrders = unpaidOrders.isNotEmpty()
 
   AdaptiveContainer(
     modifier = Modifier
@@ -299,7 +331,7 @@ fun WaiterReconciliationView(
               }
               Spacer(modifier = Modifier.height(4.dp))
               Text(
-                text = "ጠቅላላ ያልተሰበሰበ ሂሳብ: ${unpaidRevenue.toInt()} ብር። ፈረቃ ከመዘጋቱ በፊት ሂሳቡ መሰብሰብ አለበት።",
+                text = "ጠቅላላ ያልተሰበሰበ ሂሳብ: ${formatEtbAmount(unpaidRevenue)} ብር። ፈረቃ ከመዘጋቱ በፊት ሁሉም የዛሬ ትዕዛዞች መከፈል አለባቸው።",
                 color = Color(0xFF7F1D1D),
                 fontSize = 12.sp
               )
@@ -314,13 +346,13 @@ fun WaiterReconciliationView(
                   Button(
                     onClick = { onProcessPayment(order) },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp)
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
                   ) {
                     Text(
-                      text = "#${order.orderNumber} (${order.total.toInt()} ብር)",
-                      fontSize = 11.sp,
+                      text = "#${order.orderNumber} (${formatEtbAmount(order.total)} ብር)",
+                      fontSize = 11.5.sp,
                       fontWeight = FontWeight.Bold,
                       color = Color.White
                     )
@@ -385,53 +417,53 @@ fun WaiterReconciliationView(
 
       // --- 4 SUMMARY METRIC CARDS ---
       item {
-        if (spec.isExpandedWidth) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-          ) {
-            ReconMetricCard(
-              title = "ጠቅላላ የፈረቃ ገቢ",
-              value = "${totalRevenue.toInt()} ብር",
-              subtitle = "${paidOrders.size} የተከፈሉ ትዕዛዞች",
-              icon = Icons.Default.Payments,
-              iconBg = HbCaramel,
-              modifier = Modifier.weight(1f)
-            )
-            ReconMetricCard(
-              title = "የሚጠበቅ ጥሬ ገንዘብ",
-              value = "${cashRevenue.toInt()} ብር",
-              subtitle = "${cashOrders.size} የካሽ ደረሰኞች",
-              icon = Icons.Default.Receipt,
-              iconBg = Color(0xFF2E7D32),
-              modifier = Modifier.weight(1f)
-            )
-            ReconMetricCard(
-              title = "ቴሌብር ክፍያ",
-              value = "${telebirrRevenue.toInt()} ብር",
-              subtitle = "${telebirrOrders.size} ዲጂታል ግብይቶች",
-              icon = Icons.Default.PhoneAndroid,
-              iconBg = Color(0xFF0284C7),
-              modifier = Modifier.weight(1f)
-            )
-            ReconMetricCard(
-              title = "ሲቢኢ ብር / ባንክ",
-              value = "${cbeRevenue.toInt()} ብር",
-              subtitle = "${cbeOrders.size} የባንክ ግብይቶች",
-              icon = Icons.Default.QrCode,
-              iconBg = Color(0xFF7C3AED),
-              modifier = Modifier.weight(1f)
-            )
-          }
-        } else {
-          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          if (spec.isExpandedWidth) {
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
               ReconMetricCard(
                 title = "ጠቅላላ የፈረቃ ገቢ",
-                value = "${totalRevenue.toInt()} ብር",
+                value = "${formatEtbAmount(totalRevenue)} ብር",
+                subtitle = "${paidOrders.size} የተከፈሉ ትዕዛዞች",
+                icon = Icons.Default.Payments,
+                iconBg = HbCaramel,
+                modifier = Modifier.weight(1f)
+              )
+              ReconMetricCard(
+                title = "የሚጠበቅ ጥሬ ገንዘብ",
+                value = "${formatEtbAmount(cashRevenue)} ብር",
+                subtitle = "${cashOrders.size} የካሽ ደረሰኞች",
+                icon = Icons.Default.Receipt,
+                iconBg = Color(0xFF2E7D32),
+                modifier = Modifier.weight(1f)
+              )
+              ReconMetricCard(
+                title = "ቴሌብር ክፍያ",
+                value = "${formatEtbAmount(telebirrRevenue)} ብር",
+                subtitle = "${telebirrOrders.size} ዲጂታል ግብይቶች",
+                icon = Icons.Default.PhoneAndroid,
+                iconBg = Color(0xFF0284C7),
+                modifier = Modifier.weight(1f)
+              )
+              ReconMetricCard(
+                title = "ሲቢኢ ብር / ባንክ",
+                value = "${formatEtbAmount(cbeRevenue)} ብር",
+                subtitle = "${cbeOrders.size} የባንክ ግብይቶች",
+                icon = Icons.Default.QrCode,
+                iconBg = Color(0xFF7C3AED),
+                modifier = Modifier.weight(1f)
+              )
+            }
+          } else {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+              ReconMetricCard(
+                title = "ጠቅላላ የፈረቃ ገቢ",
+                value = "${formatEtbAmount(totalRevenue)} ብር",
                 subtitle = "${paidOrders.size} የተከፈሉ ትዕዛዞች",
                 icon = Icons.Default.Payments,
                 iconBg = HbCaramel,
@@ -440,7 +472,7 @@ fun WaiterReconciliationView(
 
               ReconMetricCard(
                 title = "የሚጠበቅ ጥሬ ገንዘብ",
-                value = "${cashRevenue.toInt()} ብር",
+                value = "${formatEtbAmount(cashRevenue)} ብር",
                 subtitle = "${cashOrders.size} የካሽ ደረሰኞች",
                 icon = Icons.Default.Receipt,
                 iconBg = Color(0xFF2E7D32),
@@ -454,7 +486,7 @@ fun WaiterReconciliationView(
             ) {
               ReconMetricCard(
                 title = "ቴሌብር ክፍያ",
-                value = "${telebirrRevenue.toInt()} ብር",
+                value = "${formatEtbAmount(telebirrRevenue)} ብር",
                 subtitle = "${telebirrOrders.size} ዲጂታል ግብይቶች",
                 icon = Icons.Default.PhoneAndroid,
                 iconBg = Color(0xFF0284C7),
@@ -463,13 +495,22 @@ fun WaiterReconciliationView(
 
               ReconMetricCard(
                 title = "ሲቢኢ ብር / ባንክ",
-                value = "${cbeRevenue.toInt()} ብር",
+                value = "${formatEtbAmount(cbeRevenue)} ብር",
                 subtitle = "${cbeOrders.size} የባንክ ግብይቶች",
                 icon = Icons.Default.QrCode,
                 iconBg = Color(0xFF7C3AED),
                 modifier = Modifier.weight(1f)
               )
             }
+          }
+          if (unspecifiedPaidRevenue > 0.0) {
+            Text(
+              text = "ማሳሰቢያ፡ የክፍያ መንገድ ያልተገለጸላቸው የተከፈሉ ትዕዛዞች: ${formatEtbAmount(unspecifiedPaidRevenue)} ብር",
+              color = GahwaAmberText,
+              fontSize = 11.5.sp,
+              fontWeight = FontWeight.Medium,
+              modifier = Modifier.padding(horizontal = 4.dp)
+            )
           }
         }
       }
@@ -509,7 +550,7 @@ fun WaiterReconciliationView(
                 fontWeight = FontWeight.Medium
               )
               Text(
-                text = "${cashRevenue.toInt()} ብር",
+                text = "${formatEtbAmount(cashRevenue)} ብር",
                 color = HbDarkRoast,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.ExtraBold
@@ -522,11 +563,14 @@ fun WaiterReconciliationView(
             OutlinedTextField(
               value = countedCashInput,
               onValueChange = { input ->
-                if (input.all { it.isDigit() || it == '.' }) countedCashInput = input
+                if (input.isEmpty() || input.matches(Regex("^\\d*(\\.\\d{0,2})?$"))) {
+                  hasEditedCash = true
+                  countedCashInput = input
+                }
               },
               label = { Text("የተቆጠረ ጥሬ ገንዘብ (Counted Cash)") },
               enabled = !isSubmitted,
-              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
               modifier = Modifier
                 .fillMaxWidth()
                 .testTag("counted_cash_input"),
@@ -610,8 +654,8 @@ fun WaiterReconciliationView(
                 Text(
                   text = when {
                     isBalanced -> "0 ብር"
-                    isOverage -> "+${discrepancy.toInt()} ብር"
-                    else -> "${discrepancy.toInt()} ብር"
+                    isOverage -> "+${formatEtbAmount(discrepancy)} ብር"
+                    else -> "${formatEtbAmount(discrepancy)} ብር"
                   },
                   color = when {
                     isBalanced -> GahwaGreenText
@@ -715,55 +759,93 @@ fun WaiterReconciliationView(
         Spacer(modifier = Modifier.height(8.dp))
 
         if (!isSubmitted) {
-          Button(
-            onClick = {
-              val recon = WaiterShiftReconciliation(
-                waiterId = currentWaiter.name,
-                waiterName = currentWaiter.name,
-                dateLabel = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()),
-                totalOrders = waiterOrders.size,
-                totalRevenue = totalRevenue,
-                cashOrdersCount = cashOrders.size,
-                cashRevenue = cashRevenue,
-                telebirrOrdersCount = telebirrOrders.size,
-                telebirrRevenue = telebirrRevenue,
-                cbeOrdersCount = cbeOrders.size,
-                cbeRevenue = cbeRevenue,
-                takeawayFees = takeawayFees,
-                unpaidOrdersCount = unpaidOrders.size,
-                unpaidRevenue = unpaidRevenue,
-                countedCash = countedCash,
-                discrepancy = discrepancy,
-                isSubmitted = true,
-                submittedTimestamp = System.currentTimeMillis(),
-                note = notesInput
-              )
-              viewModel.submitShiftReconciliation(recon)
-              coroutineScope.launch {
-                snackbarHostState.showSnackbar("የፈረቃ ሂሳብ ማጠቃለያ ለኃላፊ ተልኳል!")
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (hasUnpaidOrders) {
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(12.dp))
+                  .background(GahwaRedBg)
+                  .border(1.dp, Color(0xFFDC2626), RoundedCornerShape(12.dp))
+                  .padding(horizontal = 12.dp, vertical = 10.dp)
+                  .testTag("shift_blocked_unpaid_banner")
+              ) {
+                Text(
+                  text = "⛔ ${unpaidOrders.size} ያልተከፈሉ የዛሬ ትዕዛዞች (${formatEtbAmount(unpaidRevenue)} ብር) ስላሉ ፈረቃ መዝጋት አይቻልም። እባክዎ መጀመሪያ ክፍያውን ይሰብስቡ።",
+                  color = GahwaRedText,
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.SemiBold
+                )
               }
-            },
-            colors = ButtonDefaults.buttonColors(
-              containerColor = HbDarkRoast,
-              contentColor = HbFrothWhite
-            ),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(54.dp)
-              .testTag("submit_shift_reconciliation_button")
-          ) {
-            Icon(
-              imageVector = Icons.Default.AssignmentTurnedIn,
-              contentDescription = "Submit",
-              modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-              text = "ፈረቃ ዝጋ እና ሂሳብ አስረክብ (Close Shift & Submit)",
-              fontSize = 15.sp,
-              fontWeight = FontWeight.Bold
-            )
+            }
+            Button(
+              enabled = !hasUnpaidOrders && parsedCountedCash != null,
+              onClick = {
+                val recon = WaiterShiftReconciliation(
+                  waiterId = currentWaiter.name,
+                  waiterName = currentWaiter.name,
+                  dateLabel = todayLabel,
+                  totalOrders = waiterOrders.size,
+                  totalRevenue = totalRevenue,
+                  cashOrdersCount = cashOrders.size,
+                  cashRevenue = cashRevenue,
+                  telebirrOrdersCount = telebirrOrders.size,
+                  telebirrRevenue = telebirrRevenue,
+                  cbeOrdersCount = cbeOrders.size,
+                  cbeRevenue = cbeRevenue,
+                  takeawayFees = takeawayFees,
+                  unpaidOrdersCount = unpaidOrders.size,
+                  unpaidRevenue = unpaidRevenue,
+                  countedCash = countedCash,
+                  discrepancy = discrepancy,
+                  isSubmitted = true,
+                  submittedTimestamp = System.currentTimeMillis(),
+                  note = notesInput.trim(),
+                  id = todayReconId
+                )
+                when (val result = viewModel.submitShiftReconciliation(recon)) {
+                  is ShiftSubmitResult.BlockedUnpaidOrders -> {
+                    coroutineScope.launch {
+                      snackbarHostState.showSnackbar(
+                        "ፈረቃ መዝጋት አልተቻለም፡ ${result.unpaidCount} ያልተከፈሉ ትዕዛዞች (${formatEtbAmount(result.unpaidAmount)} ብር) አሉ!"
+                      )
+                    }
+                  }
+                  is ShiftSubmitResult.Submitted -> {
+                    coroutineScope.launch {
+                      snackbarHostState.showSnackbar("የዛሬ የፈረቃ ሂሳብ ተመዝግቧል — ወደ ካሼር በመላክ ላይ...")
+                    }
+                  }
+                }
+              },
+              colors = ButtonDefaults.buttonColors(
+                containerColor = HbDarkRoast,
+                contentColor = HbFrothWhite,
+                disabledContainerColor = Color(0xFFBFA894),
+                disabledContentColor = Color.White.copy(alpha = 0.9f)
+              ),
+              shape = RoundedCornerShape(16.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 54.dp)
+                .testTag("submit_shift_reconciliation_button")
+            ) {
+              Icon(
+                imageVector = if (hasUnpaidOrders) Icons.Default.Lock else Icons.Default.AssignmentTurnedIn,
+                contentDescription = "Submit",
+                modifier = Modifier.size(20.dp)
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                text = if (hasUnpaidOrders) {
+                  "መጀመሪያ ያልተከፈሉ ትዕዛዞችን ይዝጉ (Blocked)"
+                } else {
+                  "ፈረቃ ዝጋ እና ሂሳብ አስረክብ (Close Shift & Submit)"
+                },
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Bold
+              )
+            }
           }
         } else if (savedRecon?.cashierVerified == true) {
           val cashierTime = savedRecon.cashierVerifiedAt?.let {
@@ -803,8 +885,8 @@ fun WaiterReconciliationView(
                   fontSize = 12.sp
                 )
                 Text(
-                  text = "የተሰበሰበ ካሽ: ${savedRecon.collectedCashByCashier.toInt()} ብር • ዲጂታል: ${savedRecon.verifiedDigitalAmount.toInt()} ብር" +
-                    if (savedRecon.cashierCashVariance != 0.0) " • ልዩነት: ${savedRecon.cashierCashVariance.toInt()} ብር" else "",
+                  text = "የተሰበሰበ ካሽ: ${formatEtbAmount(savedRecon.collectedCashByCashier)} ብር • ዲጂታል: ${formatEtbAmount(savedRecon.verifiedDigitalAmount)} ብር" +
+                    if (savedRecon.cashierCashVariance != 0.0) " • ልዩነት: ${formatEtbAmount(savedRecon.cashierCashVariance)} ብር" else "",
                   color = Color(0xFF166534),
                   fontSize = 11.5.sp,
                   fontWeight = FontWeight.SemiBold
@@ -820,39 +902,74 @@ fun WaiterReconciliationView(
             }
           }
         } else {
+          val isSyncProblem = syncState == ShiftReconciliationSyncState.PENDING_RETRY ||
+            syncState == ShiftReconciliationSyncState.ERROR
+          val syncIcon = when (syncState) {
+            ShiftReconciliationSyncState.SYNCED -> Icons.Default.CloudDone
+            ShiftReconciliationSyncState.SYNCING -> Icons.Default.CloudSync
+            ShiftReconciliationSyncState.PENDING_RETRY,
+            ShiftReconciliationSyncState.ERROR -> Icons.Default.CloudOff
+            ShiftReconciliationSyncState.IDLE -> Icons.Default.Lock
+          }
+          val syncLabel = when (syncState) {
+            ShiftReconciliationSyncState.SYNCED -> "ለካሼር በክላውድ ተልኳል (Synced to Cashier)"
+            ShiftReconciliationSyncState.SYNCING -> "ወደ ካሼር በመላክ ላይ... (Syncing)"
+            ShiftReconciliationSyncState.PENDING_RETRY -> "በመሣሪያ ላይ ተቀምጧል — ኔትዎርክ ሲመለስ ይላካል (Pending Sync)"
+            ShiftReconciliationSyncState.ERROR -> "ወደ ካሼር መላክ አልተሳካም — እንደገና ይሞክሩ (Sync Failed)"
+            ShiftReconciliationSyncState.IDLE -> "ለካሼር ቀርቧል — የካሼር የቀን ሂሳብ ርክክብ ይጠበቃል"
+          }
           Card(
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = GahwaAmberBg),
-            border = BorderStroke(1.dp, GahwaAmberBorder),
+            colors = CardDefaults.cardColors(containerColor = if (isSyncProblem) GahwaRedBg else GahwaAmberBg),
+            border = BorderStroke(1.dp, if (isSyncProblem) Color(0xFFDC2626) else GahwaAmberBorder),
             modifier = Modifier
               .fillMaxWidth()
               .testTag("waiter_eod_pending_cashier_card")
           ) {
-            Row(
+            Column(
               modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-              verticalAlignment = Alignment.CenterVertically
+              verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-              Icon(
-                imageVector = Icons.Default.Lock,
-                contentDescription = "Submitted",
-                tint = GahwaAmberText,
-                modifier = Modifier.size(26.dp)
-              )
-              Spacer(modifier = Modifier.width(12.dp))
-              Column {
-                Text(
-                  text = "⏳ ለካሼር ቀርቧል — የካሼር የቀን ሂሳብ ርክክብ ይጠበቃል",
-                  color = GahwaAmberText,
-                  fontSize = 13.5.sp,
-                  fontWeight = FontWeight.Bold
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Icon(
+                  imageVector = syncIcon,
+                  contentDescription = "Submission Status",
+                  tint = if (isSyncProblem) GahwaRedText else GahwaAmberText,
+                  modifier = Modifier.size(26.dp)
                 )
-                Text(
-                  text = "Submitted — Pending Cashier Collection • የቀረበበት ሰዓት: ${savedRecon?.submittedTimestamp?.let { SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(it)) } ?: "ዛሬ"}",
-                  color = Color(0xFF92400E),
-                  fontSize = 11.5.sp
-                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = syncLabel,
+                    color = if (isSyncProblem) GahwaRedText else GahwaAmberText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                  )
+                  Text(
+                    text = "የዛሬ ቀን: $todayLabel • የቀረበበት ሰዓት: ${savedRecon?.submittedTimestamp?.let { SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(it)) } ?: "ዛሬ"}",
+                    color = if (isSyncProblem) Color(0xFF7F1D1D) else Color(0xFF92400E),
+                    fontSize = 11.5.sp
+                  )
+                }
+              }
+              if (isSyncProblem && savedRecon != null) {
+                OutlinedButton(
+                  onClick = { viewModel.retryShiftReconciliationSync(savedRecon.id) },
+                  border = BorderStroke(1.dp, GahwaRedText),
+                  colors = ButtonDefaults.outlinedButtonColors(contentColor = GahwaRedText),
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("retry_shift_sync_button")
+                ) {
+                  Text("እንደገና ላክ (Retry Sync to Cashier)", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                }
               }
             }
           }
@@ -974,7 +1091,7 @@ private fun ShiftOrderRow(
 
       Column(horizontalAlignment = Alignment.End) {
         Text(
-          text = "${order.total.toInt()} ብር",
+          text = "${formatEtbAmount(order.total)} ብር",
           color = HbDarkRoast,
           fontSize = 14.sp,
           fontWeight = FontWeight.Bold
@@ -983,14 +1100,15 @@ private fun ShiftOrderRow(
         Spacer(modifier = Modifier.height(4.dp))
 
         if (order.paymentStatus == PaymentStatus.PAID) {
+          val method = effectivePaymentMethod(order)
           Box(
             modifier = Modifier
               .clip(RoundedCornerShape(6.dp))
               .background(GahwaGreenBg)
-              .padding(horizontal = 6.dp, vertical = 2.dp)
+              .padding(horizontal = 8.dp, vertical = 4.dp)
           ) {
             Text(
-              text = "የተከፈለ (${order.paymentMethod?.amharic ?: "ጥሬ"})",
+              text = "የተከፈለ (${method?.amharic ?: "ያልተገለጸ"})",
               color = GahwaGreenText,
               fontSize = 10.5.sp,
               fontWeight = FontWeight.Bold
@@ -1000,14 +1118,16 @@ private fun ShiftOrderRow(
           Button(
             onClick = onSettleClick,
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
-            shape = RoundedCornerShape(6.dp),
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-            modifier = Modifier.height(26.dp)
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .heightIn(min = 48.dp)
           ) {
             Text(
               text = "ክፍያ ሰብስብ",
               color = Color.White,
-              fontSize = 10.5.sp,
+              fontSize = 11.5.sp,
               fontWeight = FontWeight.Bold
             )
           }

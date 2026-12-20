@@ -152,16 +152,22 @@ class TabletLandscapeAdaptiveLayoutTest {
     }
     composeTestRule.waitForIdle()
 
-    composeTestRule.onNodeWithTag("manager_back_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("manager_hamburger_menu_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("manager_notification_bell").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("manager_export_pdf_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("manager_income_chart_card").assertIsDisplayed()
 
-    composeTestRule.onNodeWithText("Monthly Graph").performClick()
+    composeTestRule.onNodeWithTag("manager_hamburger_menu_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("manager_export_pdf_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("manager_back_button").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("manager_drawer_tab_monthly_graph").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("timeframe_daily").assertIsDisplayed()
 
-    composeTestRule.onNodeWithText("Staff & Access").performClick()
+    composeTestRule.onNodeWithTag("manager_hamburger_menu_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("manager_drawer_tab_security").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("staff_search_input").assertIsDisplayed()
     composeTestRule.onNodeWithTag("add_registered_staff_btn").assertIsDisplayed()
@@ -296,7 +302,7 @@ class TabletPortraitAdaptiveLayoutTest {
     }
     composeTestRule.waitForIdle()
 
-    composeTestRule.onNodeWithTag("manager_back_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("manager_hamburger_menu_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("manager_notification_bell").assertIsDisplayed()
     composeTestRule.onNodeWithTag("manager_income_chart_card").assertIsDisplayed()
   }

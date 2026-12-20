@@ -3,6 +3,7 @@ package com.example.data
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.util.Base64
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -31,8 +32,13 @@ import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import com.example.model.APPROVAL_STATUS_APPROVED
 import com.example.model.APPROVAL_STATUS_PENDING
+import com.example.model.INVITE_STATUS_UNUSED
+import com.example.model.INVITE_STATUS_USED
+import com.example.model.StaffInviteCode
 import com.example.model.isValidCafeCode
+import com.example.model.isValidStaffInviteCode
 import com.example.model.normalizeCafeCode
+import com.example.model.normalizeStaffInviteCode
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -48,6 +54,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import org.json.JSONObject
 
 data class RemoteStaffAccount(
   val id: String,
@@ -100,6 +107,8 @@ class FirebaseSyncService(
 
   @Volatile private var activeCafeIdOverride: String = ""
   @Volatile private var activeCafeNameOverride: String = ""
+  @Volatile private var lastResolvedUid: String = ""
+  @Volatile private var lastResolvedEmail: String = ""
 
   private var ordersListener: ListenerRegistration? = null
   private var ordersListenerIsManagerScope: Boolean? = null
@@ -128,6 +137,9 @@ class FirebaseSyncService(
   private var staffListener: ListenerRegistration? = null
   private var staffListenerCafeId: String? = null
   private var staffCallback: ((List<RemoteStaffAccount>) -> Unit)? = null
+  private var staffInvitesListener: ListenerRegistration? = null
+  private var staffInvitesListenerCafeId: String? = null
+  private var staffInvitesCallback: ((List<StaffInviteCode>) -> Unit)? = null
   private var authConnectedCallback: (() -> Unit)? = null
 
   constructor(context: Context) : this(
@@ -151,7 +163,10 @@ class FirebaseSyncService(
           authConnectedCallback?.invoke()
         }
         attachStaffListenerIfApprovedManager()
+        attachStaffInvitesListenerIfApprovedManager()
       } else {
+        lastResolvedUid = ""
+        lastResolvedEmail = ""
         _syncStatus.value = CloudSyncStatus.LOCAL_ONLY
         _syncMessage.value = "Local Mode (Sign in with Google to sync cloud)"
         stopRealtimeSync()
@@ -183,9 +198,22 @@ class FirebaseSyncService(
         val result = credentialManager.getCredential(appContext, request)
         val credential = result.credential
         if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-          val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
+          val googleCred = GoogleIdTokenCredential.createFrom(credential.data)
+          val googleIdToken = googleCred.idToken
           val authCredential = GoogleAuthProvider.getCredential(googleIdToken, null)
-          auth.signInWithCredential(authCredential).await()
+          val authResult = auth.signInWithCredential(authCredential).await()
+          val firebaseUser = authResult.user ?: auth.currentUser
+          val resolvedEmail = resolveGoogleAccountEmail(
+            firebaseUserEmail = firebaseUser?.email,
+            providerEmails = firebaseUser?.providerData?.map { it.email }.orEmpty(),
+            additionalProfileEmail = authResult.additionalUserInfo?.profile?.get("email") as? String,
+            credentialId = googleCred.id,
+            idToken = googleIdToken
+          )
+          if (firebaseUser != null && resolvedEmail.isNotBlank()) {
+            lastResolvedUid = firebaseUser.uid
+            lastResolvedEmail = resolvedEmail
+          }
           Log.i(TAG, "Silent auto-sign-in succeeded")
         }
       } catch (e: Exception) {
@@ -227,16 +255,37 @@ class FirebaseSyncService(
         val result = credentialManager.getCredential(activity, request)
         val credential = result.credential
         if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-          val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
+          val googleCred = GoogleIdTokenCredential.createFrom(credential.data)
+          val googleIdToken = googleCred.idToken
           val authCredential = GoogleAuthProvider.getCredential(googleIdToken, null)
           val authResult = auth.signInWithCredential(authCredential).await()
           val firebaseUser = authResult.user ?: auth.currentUser
-          val email = firebaseUser?.email?.trim().orEmpty()
-          val displayName = firebaseUser?.displayName?.trim().orEmpty()
+          val email = resolveGoogleAccountEmail(
+            firebaseUserEmail = firebaseUser?.email,
+            providerEmails = firebaseUser?.providerData?.map { it.email }.orEmpty(),
+            additionalProfileEmail = authResult.additionalUserInfo?.profile?.get("email") as? String,
+            credentialId = googleCred.id,
+            idToken = googleIdToken
+          )
+          val displayName = resolveGoogleDisplayName(
+            firebaseDisplayName = firebaseUser?.displayName,
+            providerNames = firebaseUser?.providerData?.map { it.displayName }.orEmpty(),
+            additionalProfileName = authResult.additionalUserInfo?.profile?.get("name") as? String,
+            credentialDisplayName = googleCred.displayName,
+            idToken = googleIdToken
+          )
           if (email.isBlank()) {
+            Log.w(
+              TAG,
+              "Google sign-in completed for uid=${firebaseUser?.uid}, but no email claim was present in FirebaseUser, providerData, additionalUserInfo, credentialId, or JWT."
+            )
             auth.signOut()
             onError("Google account email not available")
             return@launch
+          }
+          if (firebaseUser != null) {
+            lastResolvedUid = firebaseUser.uid
+            lastResolvedEmail = email
           }
           _syncStatus.value = CloudSyncStatus.CONNECTED
           _syncMessage.value = "Google Authentication Successful"
@@ -290,6 +339,8 @@ class FirebaseSyncService(
   fun clearActiveCafeContext() {
     activeCafeIdOverride = ""
     activeCafeNameOverride = ""
+    lastResolvedUid = ""
+    lastResolvedEmail = ""
     orderOwnerUids.clear()
     servewareOwnerUids.clear()
     shiftReconOwnerUids.clear()
@@ -787,15 +838,24 @@ class FirebaseSyncService(
     }
   }
 
-  fun syncShiftReconciliation(recon: WaiterShiftReconciliation) {
-    val uid = auth.currentUser?.uid ?: return
+  fun syncShiftReconciliation(
+    recon: WaiterShiftReconciliation,
+    onResult: ((com.example.model.ShiftReconciliationSyncState) -> Unit)? = null
+  ) {
+    val uid = auth.currentUser?.uid
+    if (uid == null) {
+      onResult?.invoke(com.example.model.ShiftReconciliationSyncState.PENDING_RETRY)
+      return
+    }
     scope.launch {
       try {
         val cafeId = resolveWriteCafeId(uid)
         if (!isValidCafeCode(cafeId)) {
           Log.w(TAG, "Skipped shift reconciliation sync for ${recon.id}: active cafeId not yet resolved")
+          onResult?.invoke(com.example.model.ShiftReconciliationSyncState.PENDING_RETRY)
           return@launch
         }
+        onResult?.invoke(com.example.model.ShiftReconciliationSyncState.SYNCING)
         val docRef = db.collection(COLLECTION_SHIFT_RECONCILIATIONS).document(recon.id)
         val resolvedOwnerUid = shiftReconOwnerUids[recon.id]?.takeIf { it.isNotBlank() } ?: run {
           val existingOwner = try {
@@ -813,7 +873,7 @@ class FirebaseSyncService(
           "userId" to resolvedOwnerUid,
           "waiterId" to recon.waiterId.ifBlank { recon.waiterName }.take(128),
           "waiterName" to recon.waiterName.ifBlank { "Waiter" }.take(100),
-          "dateLabel" to recon.dateLabel.ifBlank { "Today" }.take(40),
+          "dateLabel" to recon.dateLabel.ifBlank { com.example.model.todayDateLabel() }.take(40),
           "totalOrders" to recon.totalOrders.coerceAtLeast(0),
           "totalRevenue" to recon.totalRevenue.coerceAtLeast(0.0),
           "cashOrdersCount" to recon.cashOrdersCount.coerceAtLeast(0),
@@ -842,10 +902,12 @@ class FirebaseSyncService(
         docRef.set(payload, SetOptions.merge()).await()
         shiftReconOwnerUids[recon.id] = resolvedOwnerUid
         _lastSyncedTime.value = System.currentTimeMillis()
+        onResult?.invoke(com.example.model.ShiftReconciliationSyncState.SYNCED)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
         handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_SHIFT_RECONCILIATIONS/${recon.id}")
+        onResult?.invoke(com.example.model.ShiftReconciliationSyncState.ERROR)
       }
     }
   }
@@ -1007,7 +1069,11 @@ class FirebaseSyncService(
                 val id = doc.getString("id")?.ifBlank { doc.id } ?: doc.id
                 doc.getString("userId")?.takeIf { it.isNotBlank() }?.let { shiftReconOwnerUids[id] = it }
                 val waiterName = doc.getString("waiterName") ?: return@mapNotNull null
-                val dateLabel = doc.getString("dateLabel") ?: ""
+                val submittedTs = (doc.get("submittedTimestamp") as? Number)?.toLong()
+                val rawDateLabel = doc.getString("dateLabel")?.trim().orEmpty()
+                val dateLabel = rawDateLabel.ifBlank {
+                  submittedTs?.let { com.example.model.todayDateLabel(it) } ?: com.example.model.todayDateLabel()
+                }
                 WaiterShiftReconciliation(
                   waiterId = doc.getString("waiterId") ?: waiterName,
                   waiterName = waiterName,
@@ -1073,11 +1139,25 @@ class FirebaseSyncService(
     staffListener?.remove()
     staffListener = null
     staffListenerCafeId = null
+    staffInvitesListener?.remove()
+    staffInvitesListener = null
+    staffInvitesListenerCafeId = null
   }
 
   fun currentFirebaseUid(): String? = auth.currentUser?.uid
 
-  fun currentFirebaseEmail(): String? = auth.currentUser?.email
+  fun currentFirebaseEmail(): String? {
+    val user = auth.currentUser ?: return null
+    val direct = user.email?.trim()?.takeIf { it.isNotBlank() }
+    if (direct != null) return direct
+    val fromProvider = user.providerData
+      .firstNotNullOfOrNull { it.email?.trim()?.takeIf(String::isNotBlank) }
+    if (fromProvider != null) return fromProvider
+    if (user.uid == lastResolvedUid && lastResolvedEmail.isNotBlank()) {
+      return lastResolvedEmail
+    }
+    return null
+  }
 
   fun setOnAuthConnectedListener(onConnected: () -> Unit) {
     authConnectedCallback = onConnected
@@ -1319,7 +1399,7 @@ class FirebaseSyncService(
     account: RemoteStaffAccount
   ): Result<Unit> {
     val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Google Sign-In required"))
-    val normalizedEmail = (auth.currentUser?.email ?: account.email).trim().lowercase().take(150)
+    val normalizedEmail = (currentFirebaseEmail() ?: account.email).trim().lowercase().take(150)
     return try {
       val staffDocRef = db.collection(COLLECTION_STAFF_ACCOUNTS).document(accountId)
       val staffSnap = try {
@@ -1450,7 +1530,7 @@ class FirebaseSyncService(
     val uid = auth.currentUser?.uid ?: return Result.success(Unit)
     val safeStatus = if (approvalStatus == APPROVAL_STATUS_APPROVED) APPROVAL_STATUS_APPROVED else APPROVAL_STATUS_PENDING
     val normalizedEmail = email.trim().lowercase().take(150)
-    val authEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+    val authEmail = currentFirebaseEmail()?.trim()?.lowercase().orEmpty()
     val effectiveStaffUid = when {
       staffUid.isNotBlank() -> staffUid
       authEmail.isBlank() || authEmail == normalizedEmail -> uid
@@ -1633,14 +1713,224 @@ class FirebaseSyncService(
     }
   }
 
+  fun startRealtimeStaffInvitesSyncForManager(onInvitesReceived: (List<StaffInviteCode>) -> Unit) {
+    staffInvitesCallback = onInvitesReceived
+    attachStaffInvitesListenerIfApprovedManager()
+  }
+
+  fun attachStaffInvitesListenerIfApprovedManager() {
+    val callback = staffInvitesCallback ?: return
+    val uid = auth.currentUser?.uid ?: return
+
+    scope.launch {
+      try {
+        val ctx = fetchCurrentUserCloudContext(uid) ?: return@launch
+        val isApprovedMgr = ctx.isManager && ctx.approvalStatus == APPROVAL_STATUS_APPROVED
+        if (!isApprovedMgr) return@launch
+        val cafeId = ctx.cafeId
+        if (staffInvitesListener != null && staffInvitesListenerCafeId == cafeId) return@launch
+        if (auth.currentUser?.uid != uid) return@launch
+        staffInvitesListener?.remove()
+        staffInvitesListener = null
+        staffInvitesListenerCafeId = cafeId
+
+        staffInvitesListener = db.collection(COLLECTION_STAFF_INVITES)
+          .whereEqualTo("cafeId", cafeId)
+          .addSnapshotListener { snapshot, error ->
+            if (error != null) {
+              handleFirestoreError(error, OperationType.LIST, COLLECTION_STAFF_INVITES)
+              if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                staffInvitesListener?.remove()
+                staffInvitesListener = null
+                staffInvitesListenerCafeId = null
+              }
+              return@addSnapshotListener
+            }
+            if (snapshot != null) {
+              val invites = snapshot.documents.mapNotNull { doc ->
+                val code = doc.getString("code")?.let(::normalizeStaffInviteCode)
+                  ?: normalizeStaffInviteCode(doc.id)
+                if (!isValidStaffInviteCode(code)) return@mapNotNull null
+                StaffInviteCode(
+                  code = code,
+                  cafeId = doc.getString("cafeId")?.let(::normalizeCafeCode).orEmpty().ifBlank { cafeId },
+                  cafeName = doc.getString("cafeName").orEmpty().ifBlank { ctx.cafeName },
+                  staffName = doc.getString("staffName").orEmpty(),
+                  assignedRole = doc.getString("assignedRole").orEmpty().ifBlank { "Waitstaff / አስተናጋጅ" },
+                  waiterSection = doc.getString("waiterSection").orEmpty().ifBlank { "ውስጥ" },
+                  createdByUid = doc.getString("createdByUid").orEmpty(),
+                  status = doc.getString("status").orEmpty().ifBlank { INVITE_STATUS_UNUSED },
+                  usedByUid = doc.getString("usedByUid").orEmpty(),
+                  usedByEmail = doc.getString("usedByEmail").orEmpty(),
+                  createdAtMs = (doc.get("createdAtMs") as? Number)?.toLong() ?: System.currentTimeMillis()
+                )
+              }.sortedByDescending { it.createdAtMs }
+              callback(invites)
+            }
+          }
+      } catch (e: Exception) {
+        Log.d(TAG, "Staff invites sync skipped or deferred: ${e.message}")
+      }
+    }
+  }
+
+  suspend fun createStaffInviteInFirestore(invite: StaffInviteCode): Result<StaffInviteCode> {
+    val uid = auth.currentUser?.uid
+      ?: return Result.failure(IllegalStateException("Google Sign-In required"))
+    val normCode = normalizeStaffInviteCode(invite.code)
+    val normCafeId = normalizeCafeCode(invite.cafeId)
+    if (!isValidStaffInviteCode(normCode) || !isValidCafeCode(normCafeId)) {
+      return Result.failure(IllegalArgumentException("Invalid invite or cafe code"))
+    }
+    return try {
+      val docRef = db.collection(COLLECTION_STAFF_INVITES).document(normCode)
+      if (docRef.get().await().exists()) {
+        return Result.failure(IllegalStateException("Invite code already exists; retrying"))
+      }
+      val payload = hashMapOf<String, Any>(
+        "code" to normCode,
+        "cafeId" to normCafeId,
+        "cafeName" to invite.cafeName.trim().take(100),
+        "staffName" to invite.staffName.trim().take(100),
+        "assignedRole" to invite.assignedRole.trim().take(80),
+        "waiterSection" to invite.waiterSection.trim().ifBlank { "ውስጥ" }.take(40),
+        "createdByUid" to uid,
+        "status" to INVITE_STATUS_UNUSED,
+        "usedByUid" to "",
+        "usedByEmail" to "",
+        "createdAtMs" to invite.createdAtMs,
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+      )
+      docRef.set(payload).await()
+      Result.success(invite.copy(code = normCode, cafeId = normCafeId, createdByUid = uid, status = INVITE_STATUS_UNUSED))
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_STAFF_INVITES/$normCode")
+      Result.failure(e)
+    }
+  }
+
+  suspend fun lookupStaffInviteByCode(inviteCode: String): StaffInviteCode? {
+    if (auth.currentUser == null) return null
+    val normCode = normalizeStaffInviteCode(inviteCode)
+    if (!isValidStaffInviteCode(normCode)) return null
+    return try {
+      val snap = db.collection(COLLECTION_STAFF_INVITES).document(normCode).get().await()
+      if (!snap.exists()) return null
+      StaffInviteCode(
+        code = normCode,
+        cafeId = snap.getString("cafeId")?.let(::normalizeCafeCode).orEmpty(),
+        cafeName = snap.getString("cafeName").orEmpty(),
+        staffName = snap.getString("staffName").orEmpty(),
+        assignedRole = snap.getString("assignedRole").orEmpty().ifBlank { "Waitstaff / አስተናጋጅ" },
+        waiterSection = snap.getString("waiterSection").orEmpty().ifBlank { "ውስጥ" },
+        createdByUid = snap.getString("createdByUid").orEmpty(),
+        status = snap.getString("status").orEmpty().ifBlank { INVITE_STATUS_UNUSED },
+        usedByUid = snap.getString("usedByUid").orEmpty(),
+        usedByEmail = snap.getString("usedByEmail").orEmpty(),
+        createdAtMs = (snap.get("createdAtMs") as? Number)?.toLong() ?: 0L
+      )
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  suspend fun markStaffInviteUsed(inviteCode: String, usedByEmail: String): Result<Unit> {
+    val uid = auth.currentUser?.uid
+      ?: return Result.failure(IllegalStateException("Google Sign-In required"))
+    val normCode = normalizeStaffInviteCode(inviteCode)
+    if (!isValidStaffInviteCode(normCode)) {
+      return Result.failure(IllegalArgumentException("Invalid invite code"))
+    }
+    return try {
+      val docRef = db.collection(COLLECTION_STAFF_INVITES).document(normCode)
+      docRef.update(
+        mapOf(
+          "status" to INVITE_STATUS_USED,
+          "usedByUid" to uid,
+          "usedByEmail" to usedByEmail.trim().lowercase().take(150),
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      ).await()
+      Result.success(Unit)
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, "$COLLECTION_STAFF_INVITES/$normCode")
+      Result.failure(e)
+    }
+  }
+
+  suspend fun revokeStaffInviteFromFirestore(inviteCode: String): Result<Unit> {
+    if (auth.currentUser == null) return Result.success(Unit)
+    val normCode = normalizeStaffInviteCode(inviteCode)
+    return try {
+      db.collection(COLLECTION_STAFF_INVITES).document(normCode).delete().await()
+      Result.success(Unit)
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, "$COLLECTION_STAFF_INVITES/$normCode")
+      Result.failure(e)
+    }
+  }
+
   companion object {
     private const val TAG = "FirebaseSync"
     const val COLLECTION_CAFES = "cafes"
     const val COLLECTION_USERS = "users"
     const val COLLECTION_STAFF_ACCOUNTS = "staff_accounts"
+    const val COLLECTION_STAFF_INVITES = "staff_invites"
     const val COLLECTION_ORDERS = "orders"
     const val COLLECTION_BANK_DEPOSITS = "bank_deposits"
     const val COLLECTION_SERVEWARE_RECORDS = "serveware_records"
     const val COLLECTION_SHIFT_RECONCILIATIONS = "shift_reconciliations"
+
+    internal fun parseJwtClaims(idToken: String?): JSONObject? {
+      if (idToken.isNullOrBlank()) return null
+      val parts = idToken.split(".")
+      if (parts.size < 2) return null
+      return try {
+        val decodedBytes = Base64.decode(
+          parts[1],
+          Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
+        )
+        JSONObject(String(decodedBytes, Charsets.UTF_8))
+      } catch (_: Exception) {
+        null
+      }
+    }
+
+    internal fun resolveGoogleAccountEmail(
+      firebaseUserEmail: String?,
+      providerEmails: List<String?>,
+      additionalProfileEmail: String?,
+      credentialId: String?,
+      idToken: String?
+    ): String {
+      val jwtClaims = parseJwtClaims(idToken)
+      val jwtEmail = jwtClaims?.optString("email")?.trim()
+      return listOfNotNull(
+        firebaseUserEmail?.trim()?.takeIf { it.isNotBlank() },
+        providerEmails.firstNotNullOfOrNull { it?.trim()?.takeIf(String::isNotBlank) },
+        additionalProfileEmail?.trim()?.takeIf { it.contains("@") },
+        credentialId?.trim()?.takeIf { it.contains("@") },
+        jwtEmail?.takeIf { it.contains("@") }
+      ).firstOrNull().orEmpty()
+    }
+
+    internal fun resolveGoogleDisplayName(
+      firebaseDisplayName: String?,
+      providerNames: List<String?>,
+      additionalProfileName: String?,
+      credentialDisplayName: String?,
+      idToken: String?
+    ): String {
+      val jwtClaims = parseJwtClaims(idToken)
+      val jwtName = jwtClaims?.optString("name")?.trim()
+      return listOfNotNull(
+        firebaseDisplayName?.trim()?.takeIf { it.isNotBlank() },
+        providerNames.firstNotNullOfOrNull { it?.trim()?.takeIf(String::isNotBlank) },
+        additionalProfileName?.trim()?.takeIf { it.isNotBlank() },
+        credentialDisplayName?.trim()?.takeIf { it.isNotBlank() },
+        jwtName?.takeIf { it.isNotBlank() }
+      ).firstOrNull().orEmpty()
+    }
   }
 }

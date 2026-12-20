@@ -106,15 +106,7 @@ internal fun formatServewareRecordTitle(record: ServewareControlRecord): String 
 }
 
 internal fun doesServewareBelongToWaiter(recordWaiterName: String, waiter: WaiterProfile): Boolean {
-  val cleanRec = recordWaiterName.trim()
-  val cleanWaiter = waiter.name.trim()
-  if (cleanRec.equals(cleanWaiter, ignoreCase = true)) return true
-  val shortWaiter = cleanWaiter.takeWhile { it != '(' }.trim()
-  val shortRec = cleanRec.takeWhile { it != '(' }.trim()
-  if (shortWaiter.isNotEmpty() && shortRec.isNotEmpty() && shortWaiter.equals(shortRec, ignoreCase = true)) return true
-  if (shortWaiter.isNotEmpty() && cleanRec.contains(shortWaiter, ignoreCase = true)) return true
-  if (shortRec.isNotEmpty() && cleanWaiter.contains(shortRec, ignoreCase = true)) return true
-  return false
+  return com.example.model.doesWaiterMatch(recordWaiterName, waiter.name)
 }
 
 @Composable

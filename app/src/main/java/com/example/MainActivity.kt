@@ -35,7 +35,6 @@ import com.example.model.Portal
 import com.example.ui.CafeViewModel
 import com.example.ui.screens.ChefStationScreen
 import com.example.ui.screens.CashierPortalScreen
-import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.ManagerPortalScreen
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.PaymentLockScreen

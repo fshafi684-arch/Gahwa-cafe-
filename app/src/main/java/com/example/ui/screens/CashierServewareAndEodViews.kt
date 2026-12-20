@@ -17,9 +17,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,16 +27,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,6 +64,10 @@ import com.example.model.ServewareControlRecord
 import com.example.model.ServewareStatus
 import com.example.model.ServewareType
 import com.example.model.WaiterShiftReconciliation
+import com.example.model.doesWaiterMatch
+import com.example.model.formatEtbAmount
+import com.example.model.isTimestampOnDate
+import com.example.model.todayDateLabel
 import com.example.ui.theme.GahwaAmberBg
 import com.example.ui.theme.GahwaAmberBorder
 import com.example.ui.theme.GahwaAmberText
@@ -94,19 +93,11 @@ import java.util.Locale
 @Composable
 fun CashierServewareVerificationView(
   servewareRecords: List<ServewareControlRecord>,
-  waiterNames: List<String>,
   activeCashierName: String,
-  isTabletOrWide: Boolean,
-  onVerifyServeware: (recordId: String, verifiedCounts: ServewareBundle, note: String, expectedOverride: ServewareBundle?) -> Unit,
-  onEditExpectedServeware: (recordId: String, updatedExpected: ServewareBundle, note: String) -> Unit,
-  onAddAdditionalServeware: (recordId: String, additional: ServewareBundle, note: String) -> Unit,
-  onIssueExtraServeware: (tableNumber: Int, tableLocation: String, waiterName: String, extra: ServewareBundle, reason: String) -> Unit
+  onVerifyServeware: (recordId: String, verifiedCounts: ServewareBundle, note: String, expectedOverride: ServewareBundle?) -> Unit
 ) {
   var selectedFilter by remember { mutableStateOf("RETURNED") }
   var verifyingRecord by remember { mutableStateOf<ServewareControlRecord?>(null) }
-  var editingExpectedRecord by remember { mutableStateOf<ServewareControlRecord?>(null) }
-  var addingExtraToRecord by remember { mutableStateOf<ServewareControlRecord?>(null) }
-  var showIssueExtraDialog by remember { mutableStateOf(false) }
 
   val issuedCount = servewareRecords.count { it.status == ServewareStatus.ISSUED }
   val returnedCount = servewareRecords.count { it.status == ServewareStatus.WAITER_COLLECTED }
@@ -122,147 +113,139 @@ fun CashierServewareVerificationView(
     }
   }
 
-  Column(modifier = Modifier.fillMaxSize()) {
-    // Top Summary Strip
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(bottom = 8.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-      CashierSummaryMiniCard(
-        label = "ለማረጋገጥ ዝግጁ",
-        value = "$returnedCount",
-        sub = "Returned",
-        bg = if (returnedCount > 0) GahwaAmberBg else HbFrothWhite,
-        border = if (returnedCount > 0) GahwaAmberBorder else GahwaSolidCardBorder,
-        textColor = if (returnedCount > 0) GahwaAmberText else HbDarkRoast,
-        modifier = Modifier.weight(1f)
-      )
-      CashierSummaryMiniCard(
-        label = "በአስተናጋጅ እጅ",
-        value = "$issuedCount",
-        sub = "With Waiters",
-        bg = HbWarmCream,
-        border = GahwaSolidCardBorder,
-        textColor = HbDarkRoast,
-        modifier = Modifier.weight(1f)
-      )
-      CashierSummaryMiniCard(
-        label = "የተረጋገጠ / ጉድለት",
-        value = "$verifiedCount / $totalMissing",
-        sub = if (totalMissing > 0) "Missing pcs" else "All Returned",
-        bg = if (totalMissing > 0) GahwaRedBg else GahwaGreenBg,
-        border = if (totalMissing > 0) GahwaRedBorder else GahwaGreenBorder,
-        textColor = if (totalMissing > 0) GahwaRedText else GahwaGreenText,
-        modifier = Modifier.weight(1f)
-      )
+  LazyColumn(
+    modifier = Modifier.fillMaxSize(),
+    contentPadding = PaddingValues(bottom = 24.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
+    horizontalAlignment = Alignment.CenterHorizontally
+  ) {
+    // Scrollable Top Summary Strip
+    item {
+      Row(
+        modifier = Modifier
+          .widthIn(max = 780.dp)
+          .fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        CashierSummaryMiniCard(
+          label = "ለማረጋገጥ ዝግጁ",
+          value = "$returnedCount",
+          sub = "Returned",
+          bg = if (returnedCount > 0) GahwaAmberBg else HbFrothWhite,
+          border = if (returnedCount > 0) GahwaAmberBorder else GahwaSolidCardBorder,
+          textColor = if (returnedCount > 0) GahwaAmberText else HbDarkRoast,
+          modifier = Modifier.weight(1f)
+        )
+        CashierSummaryMiniCard(
+          label = "በአስተናጋጅ እጅ",
+          value = "$issuedCount",
+          sub = "With Waiters",
+          bg = HbWarmCream,
+          border = GahwaSolidCardBorder,
+          textColor = HbDarkRoast,
+          modifier = Modifier.weight(1f)
+        )
+        CashierSummaryMiniCard(
+          label = "የተረጋገጠ / ጉድለት",
+          value = "$verifiedCount / $totalMissing",
+          sub = if (totalMissing > 0) "Missing pcs" else "All Returned",
+          bg = if (totalMissing > 0) GahwaRedBg else GahwaGreenBg,
+          border = if (totalMissing > 0) GahwaRedBorder else GahwaGreenBorder,
+          textColor = if (totalMissing > 0) GahwaRedText else GahwaGreenText,
+          modifier = Modifier.weight(1f)
+        )
+      }
     }
 
-    // Filter Chips + Add Extra Action
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .horizontalScroll(rememberScrollState())
-        .padding(bottom = 10.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-      verticalAlignment = Alignment.CenterVertically
-    ) {
-      Button(
-        onClick = { showIssueExtraDialog = true },
-        colors = ButtonDefaults.buttonColors(containerColor = HbDarkRoast, contentColor = HbFrothWhite),
-        shape = RoundedCornerShape(12.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    // Scrollable Filter Chips
+    item {
+      Row(
         modifier = Modifier
-          .minimumInteractiveComponentSize()
-          .testTag("cashier_add_extra_serveware_button")
+          .widthIn(max = 780.dp)
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
       ) {
-        Icon(imageVector = Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-        Spacer(modifier = Modifier.width(4.dp))
-        Text("ተጨማሪ ዕቃ", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-      }
-
-      listOf(
-        "RETURNED" to "ለማረጋገጥ ዝግጁ ($returnedCount)",
-        "ISSUED" to "በጠረጴዛ ላይ ($issuedCount)",
-        "VERIFIED" to "የተረጋገጡ ($verifiedCount)",
-        "ALL" to "ሁሉም (${servewareRecords.size})"
-      ).forEach { (key, label) ->
-        val selected = selectedFilter == key
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) HbCaramel else HbFrothWhite)
-            .border(1.dp, if (selected) HbDarkRoast else GahwaSolidCardBorder, RoundedCornerShape(12.dp))
-            .clickable { selectedFilter = key }
-            .minimumInteractiveComponentSize()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .testTag("cashier_serveware_filter_${key.lowercase()}"),
-          contentAlignment = Alignment.Center
-        ) {
-          Text(
-            text = label,
-            color = if (selected) HbFrothWhite else HbDarkRoast,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-          )
+        listOf(
+          "RETURNED" to "ለማረጋገጥ ዝግጁ ($returnedCount)",
+          "ISSUED" to "በጠረጴዛ ላይ ($issuedCount)",
+          "VERIFIED" to "የተረጋገጡ ($verifiedCount)",
+          "ALL" to "ሁሉም (${servewareRecords.size})"
+        ).forEach { (key, label) ->
+          val selected = selectedFilter == key
+          Box(
+            modifier = Modifier
+              .clip(RoundedCornerShape(12.dp))
+              .background(if (selected) HbCaramel else HbFrothWhite)
+              .border(1.dp, if (selected) HbDarkRoast else GahwaSolidCardBorder, RoundedCornerShape(12.dp))
+              .clickable { selectedFilter = key }
+              .minimumInteractiveComponentSize()
+              .padding(horizontal = 12.dp, vertical = 8.dp)
+              .testTag("cashier_serveware_filter_${key.lowercase()}"),
+            contentAlignment = Alignment.Center
+          ) {
+            Text(
+              text = label,
+              color = if (selected) HbFrothWhite else HbDarkRoast,
+              fontSize = 12.sp,
+              fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            )
+          }
         }
       }
     }
 
     if (filteredRecords.isEmpty()) {
-      Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = HbFrothWhite),
-        border = BorderStroke(1.dp, GahwaSolidCardBorder),
-        modifier = Modifier.fillMaxWidth()
-      ) {
-        Column(
+      item {
+        Card(
+          shape = RoundedCornerShape(16.dp),
+          colors = CardDefaults.cardColors(containerColor = HbFrothWhite),
+          border = BorderStroke(1.dp, GahwaSolidCardBorder),
           modifier = Modifier
+            .widthIn(max = 780.dp)
             .fillMaxWidth()
-            .padding(28.dp),
-          horizontalAlignment = Alignment.CenterHorizontally
         ) {
-          Icon(
-            imageVector = Icons.Default.CleaningServices,
-            contentDescription = null,
-            tint = HbCaramel,
-            modifier = Modifier.size(34.dp)
-          )
-          Spacer(modifier = Modifier.height(10.dp))
-          Text(
-            text = if (servewareRecords.isEmpty()) {
-              "እስካሁን የወጣ ሳህን/ኩባያ የለም"
-            } else {
-              "በዚህ ማጣሪያ ውስጥ የቀረበ ዕቃ የለም"
-            },
-            color = HbDarkRoast,
-            fontSize = 14.5.sp,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center
-          )
-          Spacer(modifier = Modifier.height(4.dp))
-          Text(
-            text = "አስተናጋጆች ከጠረጴዛ ዕቃዎችን ሰብስበው ሲመልሱ እዚህ በካሼር ይረጋገጣሉ።",
-            color = GahwaTextSecondary,
-            fontSize = 12.sp,
-            textAlign = TextAlign.Center
-          )
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+          ) {
+            Icon(
+              imageVector = Icons.Default.CleaningServices,
+              contentDescription = null,
+              tint = HbCaramel,
+              modifier = Modifier.size(34.dp)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+              text = if (servewareRecords.isEmpty()) {
+                "እስካሁን የወጣ ሳህን/ኩባያ የለም"
+              } else {
+                "በዚህ ማጣሪያ ውስጥ የቀረበ ዕቃ የለም"
+              },
+              color = HbDarkRoast,
+              fontSize = 14.5.sp,
+              fontWeight = FontWeight.Bold,
+              textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+              text = "አስተናጋጆች ከጠረጴዛ ዕቃዎችን ሰብስበው ሲመልሱ እዚህ በካሼር ይረጋገጣሉ።",
+              color = GahwaTextSecondary,
+              fontSize = 12.sp,
+              textAlign = TextAlign.Center
+            )
+          }
         }
       }
     } else {
-      LazyVerticalGrid(
-        columns = if (isTabletOrWide) GridCells.Adaptive(minSize = 350.dp) else GridCells.Fixed(1),
-        contentPadding = PaddingValues(bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-      ) {
-        items(filteredRecords, key = { it.id }) { record ->
+      items(filteredRecords, key = { it.id }) { record ->
+        Box(modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
           CashierServewareCard(
             record = record,
-            onVerifyClick = { verifyingRecord = record },
-            onEditExpectedClick = { editingExpectedRecord = record },
-            onAddExtraClick = { addingExtraToRecord = record }
+            onVerifyClick = { verifyingRecord = record }
           )
         }
       }
@@ -280,49 +263,12 @@ fun CashierServewareVerificationView(
       }
     )
   }
-
-  editingExpectedRecord?.let { target ->
-    EditExpectedServewareDialog(
-      record = target,
-      onDismiss = { editingExpectedRecord = null },
-      onConfirm = { updatedExpected, note ->
-        onEditExpectedServeware(target.id, updatedExpected, note)
-        editingExpectedRecord = null
-      }
-    )
-  }
-
-  addingExtraToRecord?.let { target ->
-    AddAdditionalServewareDialog(
-      record = target,
-      onDismiss = { addingExtraToRecord = null },
-      onConfirm = { additionalBundle, note ->
-        onAddAdditionalServeware(target.id, additionalBundle, note)
-        addingExtraToRecord = null
-      }
-    )
-  }
-
-  if (showIssueExtraDialog) {
-    IssueExtraServewareDialog(
-      defaultWaiterName = waiterNames.firstOrNull() ?: "Waiter (አስተናጋጅ)",
-      availableWaiters = waiterNames,
-      onDismiss = { showIssueExtraDialog = false },
-      onConfirm = { tableNumber, location, waiterName, extraBundle, reason ->
-        onIssueExtraServeware(tableNumber, location, waiterName, extraBundle, reason)
-        showIssueExtraDialog = false
-        selectedFilter = "ISSUED"
-      }
-    )
-  }
 }
 
 @Composable
 private fun CashierServewareCard(
   record: ServewareControlRecord,
-  onVerifyClick: () -> Unit,
-  onEditExpectedClick: () -> Unit,
-  onAddExtraClick: () -> Unit
+  onVerifyClick: () -> Unit
 ) {
   val statusBg = when (record.status) {
     ServewareStatus.ISSUED -> HbWarmCream
@@ -430,88 +376,29 @@ private fun CashierServewareCard(
       Spacer(modifier = Modifier.height(10.dp))
 
       if (record.status != ServewareStatus.CASHIER_VERIFIED) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Button(
-            onClick = onVerifyClick,
-            colors = ButtonDefaults.buttonColors(
-              containerColor = if (record.status == ServewareStatus.WAITER_COLLECTED) HbCaramel else HbDarkRoast,
-              contentColor = HbFrothWhite
-            ),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(48.dp)
-              .testTag("cashier_verify_serveware_${record.id}")
-          ) {
-            Icon(
-              imageVector = Icons.Default.VerifiedUser,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-              text = "ዕቃ መረከብና ማረጋገጥ (Verify Returned Serveware)",
-              fontSize = 12.sp,
-              fontWeight = FontWeight.Bold
-            )
-          }
-
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-          ) {
-            OutlinedButton(
-              onClick = onEditExpectedClick,
-              border = BorderStroke(1.dp, GahwaSolidCardBorder),
-              colors = ButtonDefaults.outlinedButtonColors(contentColor = HbDarkRoast),
-              shape = RoundedCornerShape(14.dp),
-              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-              modifier = Modifier
-                .weight(1f)
-                .height(48.dp)
-                .testTag("cashier_edit_expected_serveware_${record.id}")
-            ) {
-              Icon(
-                imageVector = Icons.Default.Edit,
-                contentDescription = null,
-                modifier = Modifier.size(15.dp),
-                tint = HbCaramel
-              )
-              Spacer(modifier = Modifier.width(4.dp))
-              Text(
-                text = "ሳህን/ዕቃ አስተካክል",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-              )
-            }
-
-            OutlinedButton(
-              onClick = onAddExtraClick,
-              border = BorderStroke(1.dp, GahwaSolidCardBorder),
-              colors = ButtonDefaults.outlinedButtonColors(contentColor = HbDarkRoast),
-              shape = RoundedCornerShape(14.dp),
-              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-              modifier = Modifier
-                .weight(1f)
-                .height(48.dp)
-                .testTag("cashier_add_more_serveware_${record.id}")
-            ) {
-              Icon(
-                imageVector = Icons.Default.Add,
-                contentDescription = null,
-                modifier = Modifier.size(15.dp),
-                tint = HbCaramel
-              )
-              Spacer(modifier = Modifier.width(4.dp))
-              Text(
-                text = "+ ተጨማሪ ዕቃ",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-              )
-            }
-          }
+        Button(
+          onClick = onVerifyClick,
+          colors = ButtonDefaults.buttonColors(
+            containerColor = if (record.status == ServewareStatus.WAITER_COLLECTED) HbCaramel else HbDarkRoast,
+            contentColor = HbFrothWhite
+          ),
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("cashier_verify_serveware_${record.id}")
+        ) {
+          Icon(
+            imageVector = Icons.Default.VerifiedUser,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp)
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = "ዕቃ መረከብና ማረጋገጥ (Verify Returned Serveware)",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+          )
         }
       } else {
         val verifiedTime = record.verifiedAt?.let {
@@ -794,7 +681,7 @@ fun CashierEodCollectionsView(
   reconciliations: List<WaiterShiftReconciliation>,
   servewareRecords: List<ServewareControlRecord>,
   activeCashierName: String,
-  isTabletOrWide: Boolean,
+  todayLabel: String = todayDateLabel(),
   onVerifyWaiterShift: (waiterName: String, collectedCash: Double, verifiedDigitalAmount: Double, note: String) -> Unit
 ) {
   var verifyingShift by remember { mutableStateOf<WaiterShiftReconciliation?>(null) }
@@ -805,149 +692,155 @@ fun CashierEodCollectionsView(
   val totalUnpaidCount = reconciliations.sumOf { it.unpaidOrdersCount }
   val verifiedWaiters = reconciliations.count { it.cashierVerified }
 
-  Column(modifier = Modifier.fillMaxSize()) {
-    // Top EOD Summary Banner
-    Card(
-      shape = RoundedCornerShape(16.dp),
-      colors = CardDefaults.cardColors(containerColor = HbDarkRoast),
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(bottom = 10.dp)
-    ) {
-      Column(modifier = Modifier.padding(14.dp)) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Column {
-            Text(
-              text = "የቀን መጨረሻ የአስተናጋጆች ሂሳብ መሰብሰቢያ",
-              color = HbFrothWhite,
-              fontSize = 14.5.sp,
-              fontWeight = FontWeight.Bold
-            )
-            Text(
-              text = "End-of-Day Waiter Payment Collection & Verification",
-              color = HbWarmCream,
-              fontSize = 11.sp
-            )
-          }
-          Box(
-            modifier = Modifier
-              .clip(RoundedCornerShape(10.dp))
-              .background(HbCaramel)
-              .padding(horizontal = 10.dp, vertical = 4.dp)
+  LazyColumn(
+    modifier = Modifier.fillMaxSize(),
+    contentPadding = PaddingValues(bottom = 24.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
+    horizontalAlignment = Alignment.CenterHorizontally
+  ) {
+    // Scrollable Top EOD Summary Banner
+    item {
+      Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = HbDarkRoast),
+        modifier = Modifier
+          .widthIn(max = 780.dp)
+          .fillMaxWidth()
+      ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
           ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "የቀን መጨረሻ የአስተናጋጆች ሂሳብ መሰብሰቢያ",
+                color = HbFrothWhite,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Bold
+              )
+              Text(
+                text = "End-of-Day Waiter Payment Collection & Verification",
+                color = HbWarmCream,
+                fontSize = 11.sp
+              )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(HbCaramel)
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+              Text(
+                text = "$verifiedWaiters / ${reconciliations.size} የተረጋገጡ",
+                color = HbFrothWhite,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+              )
+            }
+          }
+
+          Spacer(modifier = Modifier.height(10.dp))
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            Column(
+              modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.White.copy(alpha = 0.1f))
+                .padding(8.dp)
+            ) {
+              Text("የሚጠበቅ ካሽ / የተሰበሰበ", color = HbWarmCream, fontSize = 10.sp)
+              Text(
+                text = "${formatEtbAmount(totalExpectedCash)} / ${formatEtbAmount(totalCollectedCash)} ብር",
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold
+              )
+            }
+            Column(
+              modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.White.copy(alpha = 0.1f))
+                .padding(8.dp)
+            ) {
+              Text("ቴሌብር + ሲቢኢ ብር", color = HbWarmCream, fontSize = 10.sp)
+              Text(
+                text = "${formatEtbAmount(totalDigital)} ብር",
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold
+              )
+            }
+          }
+
+          if (totalUnpaidCount > 0) {
+            Spacer(modifier = Modifier.height(8.dp))
             Text(
-              text = "$verifiedWaiters / ${reconciliations.size} የተረጋገጡ",
-              color = HbFrothWhite,
+              text = "⚠️ $totalUnpaidCount ያልተከፈሉ ትዕዛዞች አሉ (ከርክክብ በፊት መከፈላቸውን ያረጋግጡ)",
+              color = Color(0xFFFDE68A),
               fontSize = 11.sp,
-              fontWeight = FontWeight.Bold
+              fontWeight = FontWeight.SemiBold
             )
           }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-          Column(
-            modifier = Modifier
-              .weight(1f)
-              .clip(RoundedCornerShape(10.dp))
-              .background(Color.White.copy(alpha = 0.1f))
-              .padding(8.dp)
-          ) {
-            Text("የሚጠበቅ ካሽ / የተሰበሰበ", color = HbWarmCream, fontSize = 10.sp)
-            Text(
-              text = "${totalExpectedCash.toInt()} / ${totalCollectedCash.toInt()} ብር",
-              color = Color.White,
-              fontSize = 13.sp,
-              fontWeight = FontWeight.ExtraBold
-            )
-          }
-          Column(
-            modifier = Modifier
-              .weight(1f)
-              .clip(RoundedCornerShape(10.dp))
-              .background(Color.White.copy(alpha = 0.1f))
-              .padding(8.dp)
-          ) {
-            Text("ቴሌብር + ሲቢኢ ብር", color = HbWarmCream, fontSize = 10.sp)
-            Text(
-              text = "${totalDigital.toInt()} ብር",
-              color = Color.White,
-              fontSize = 13.sp,
-              fontWeight = FontWeight.ExtraBold
-            )
-          }
-        }
-
-        if (totalUnpaidCount > 0) {
-          Spacer(modifier = Modifier.height(8.dp))
-          Text(
-            text = "⚠️ $totalUnpaidCount ያልተከፈሉ ትዕዛዞች አሉ (ከርክክብ በፊት መከፈላቸውን ያረጋግጡ)",
-            color = Color(0xFFFDE68A),
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold
-          )
         }
       }
     }
 
     if (reconciliations.isEmpty()) {
-      Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = HbFrothWhite),
-        border = BorderStroke(1.dp, GahwaSolidCardBorder),
-        modifier = Modifier.fillMaxWidth()
-      ) {
-        Column(
+      item {
+        Card(
+          shape = RoundedCornerShape(16.dp),
+          colors = CardDefaults.cardColors(containerColor = HbFrothWhite),
+          border = BorderStroke(1.dp, GahwaSolidCardBorder),
           modifier = Modifier
+            .widthIn(max = 780.dp)
             .fillMaxWidth()
-            .padding(28.dp),
-          horizontalAlignment = Alignment.CenterHorizontally
         ) {
-          Icon(
-            imageVector = Icons.Default.AccountBalanceWallet,
-            contentDescription = null,
-            tint = HbCaramel,
-            modifier = Modifier.size(34.dp)
-          )
-          Spacer(modifier = Modifier.height(10.dp))
-          Text(
-            text = "ዛሬ የሰራ አስተናጋጅ ወይም ትዕዛዝ የለም",
-            color = HbDarkRoast,
-            fontSize = 14.5.sp,
-            fontWeight = FontWeight.Bold
-          )
-          Text(
-            text = "አስተናጋጆች ትዕዛዝ ሲመዘግቡና ፈረቃ ሲዘጉ የቀን ሂሳብ ርክክብ እዚህ ይታያል።",
-            color = GahwaTextSecondary,
-            fontSize = 12.sp,
-            textAlign = TextAlign.Center
-          )
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+          ) {
+            Icon(
+              imageVector = Icons.Default.AccountBalanceWallet,
+              contentDescription = null,
+              tint = HbCaramel,
+              modifier = Modifier.size(34.dp)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+              text = "ዛሬ የሰራ አስተናጋጅ ወይም ትዕዛዝ የለም",
+              color = HbDarkRoast,
+              fontSize = 14.5.sp,
+              fontWeight = FontWeight.Bold
+            )
+            Text(
+              text = "አስተናጋጆች ትዕዛዝ ሲመዘግቡና ፈረቃ ሲዘጉ የቀን ሂሳብ ርክክብ እዚህ ይታያል።",
+              color = GahwaTextSecondary,
+              fontSize = 12.sp,
+              textAlign = TextAlign.Center
+            )
+          }
         }
       }
     } else {
-      LazyVerticalGrid(
-        columns = if (isTabletOrWide) GridCells.Adaptive(minSize = 360.dp) else GridCells.Fixed(1),
-        contentPadding = PaddingValues(bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-      ) {
-        items(reconciliations, key = { it.id }) { recon ->
-          val waiterServeware = servewareRecords.filter {
-            it.waiterName.equals(recon.waiterName, ignoreCase = true) ||
-              it.waiterName.contains(recon.waiterName.takeWhile { ch -> ch != '(' }.trim(), ignoreCase = true)
-          }
-          val unreturnedServeware = waiterServeware.count { it.status == ServewareStatus.ISSUED }
-          val unverifiedServeware = waiterServeware.count { it.status == ServewareStatus.WAITER_COLLECTED }
-          val missingServeware = waiterServeware.sumOf { it.totalMissing }
+      items(reconciliations, key = { it.id }) { recon ->
+        val waiterServeware = servewareRecords.filter {
+          isTimestampOnDate(it.createdAt, todayLabel) && doesWaiterMatch(it.waiterName, recon.waiterName)
+        }
+        val unreturnedServeware = waiterServeware.count { it.status == ServewareStatus.ISSUED }
+        val unverifiedServeware = waiterServeware.count { it.status == ServewareStatus.WAITER_COLLECTED }
+        val missingServeware = waiterServeware.sumOf { it.totalMissing }
 
+        Box(modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
           CashierWaiterEodCard(
             recon = recon,
             unreturnedServeware = unreturnedServeware,
@@ -1038,7 +931,7 @@ private fun CashierWaiterEodCard(
               fontWeight = FontWeight.Bold
             )
             Text(
-              text = "${recon.totalOrders} ትዕዛዞች • ጠቅላላ: ${recon.totalRevenue.toInt()} ብር",
+              text = "${recon.dateLabel} • ${recon.paidOrdersCount}/${recon.totalOrders} የተከፈለ • ${formatEtbAmount(recon.totalRevenue)} ብር",
               color = HbCaramel,
               fontSize = 11.5.sp,
               fontWeight = FontWeight.SemiBold
@@ -1070,9 +963,9 @@ private fun CashierWaiterEodCard(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
-        EodAmountChip("ጥሬ ገንዘብ", "${recon.cashRevenue.toInt()} ብር", "${recon.cashOrdersCount} ትዕዛዝ", Modifier.weight(1f))
-        EodAmountChip("ቴሌብር", "${recon.telebirrRevenue.toInt()} ብር", "${recon.telebirrOrdersCount} ትዕዛዝ", Modifier.weight(1f))
-        EodAmountChip("ሲቢኢ ብር", "${recon.cbeRevenue.toInt()} ብር", "${recon.cbeOrdersCount} ትዕዛዝ", Modifier.weight(1f))
+        EodAmountChip("ጥሬ ገንዘብ", "${formatEtbAmount(recon.cashRevenue)} ብር", "${recon.cashOrdersCount} ትዕዛዝ", Modifier.weight(1f))
+        EodAmountChip("ቴሌብር", "${formatEtbAmount(recon.telebirrRevenue)} ብር", "${recon.telebirrOrdersCount} ትዕዛዝ", Modifier.weight(1f))
+        EodAmountChip("ሲቢኢ ብር", "${formatEtbAmount(recon.cbeRevenue)} ብር", "${recon.cbeOrdersCount} ትዕዛዝ", Modifier.weight(1f))
       }
 
       if (recon.isSubmitted) {
@@ -1086,15 +979,15 @@ private fun CashierWaiterEodCard(
           horizontalArrangement = Arrangement.SpaceBetween
         ) {
           Text(
-            text = "አስተናጋጁ የቆጠረው ካሽ: ${recon.countedCash.toInt()} ብር",
+            text = "አስተናጋጁ የቆጠረው ካሽ: ${formatEtbAmount(recon.countedCash)} ብር",
             color = HbDarkRoast,
             fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold
           )
           val discLabel = when {
             recon.discrepancy == 0.0 -> "ትክክል (0)"
-            recon.discrepancy > 0 -> "+${recon.discrepancy.toInt()} ብር"
-            else -> "${recon.discrepancy.toInt()} ብር"
+            recon.discrepancy > 0 -> "+${formatEtbAmount(recon.discrepancy)} ብር"
+            else -> "${formatEtbAmount(recon.discrepancy)} ብር"
           }
           Text(
             text = discLabel,
@@ -1118,7 +1011,7 @@ private fun CashierWaiterEodCard(
         ) {
           if (recon.unpaidOrdersCount > 0) {
             Text(
-              text = "⚠️ ${recon.unpaidOrdersCount} ያልተከፈሉ ትዕዛዞች (${recon.unpaidRevenue.toInt()} ብር)",
+              text = "⚠️ ${recon.unpaidOrdersCount} ያልተከፈሉ ትዕዛዞች (${formatEtbAmount(recon.unpaidRevenue)} ብር)",
               color = GahwaAmberText,
               fontSize = 11.sp,
               fontWeight = FontWeight.SemiBold
@@ -1191,13 +1084,13 @@ private fun CashierWaiterEodCard(
               fontWeight = FontWeight.Bold
             )
             Text(
-              text = "የተሰበሰበ ካሽ: ${recon.collectedCashByCashier.toInt()} ብር • ዲጂታል: ${recon.verifiedDigitalAmount.toInt()} ብር",
+              text = "የተሰበሰበ ካሽ: ${formatEtbAmount(recon.collectedCashByCashier)} ብር • ዲጂታል: ${formatEtbAmount(recon.verifiedDigitalAmount)} ብር",
               color = Color(0xFF166534),
               fontSize = 11.sp
             )
             if (recon.cashierCashVariance != 0.0) {
               Text(
-                text = "ልዩነት (Variance): ${recon.cashierCashVariance.toInt()} ብር",
+                text = "ልዩነት (Variance): ${formatEtbAmount(recon.cashierCashVariance)} ብር",
                 color = if (recon.cashierCashVariance < 0) GahwaRedText else GahwaGreenText,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
@@ -1252,23 +1145,23 @@ private fun VerifyWaiterEodDialog(
   onDismiss: () -> Unit,
   onConfirm: (collectedCash: Double, verifiedDigitalAmount: Double, note: String) -> Unit
 ) {
-  var cashInput by remember(recon) {
+  var cashInput by remember(recon.id, recon.cashierVerified) {
     val defaultCash = when {
       recon.cashierVerified -> recon.collectedCashByCashier
       recon.isSubmitted && recon.countedCash > 0.0 -> recon.countedCash
       else -> recon.cashRevenue
     }
-    mutableStateOf(defaultCash.toInt().toString())
+    mutableStateOf(formatEtbAmount(defaultCash))
   }
-  var digitalInput by remember(recon) {
+  var digitalInput by remember(recon.id, recon.cashierVerified) {
     val defaultDigital = if (recon.cashierVerified) recon.verifiedDigitalAmount else recon.digitalRevenue
-    mutableStateOf(defaultDigital.toInt().toString())
+    mutableStateOf(formatEtbAmount(defaultDigital))
   }
-  var note by remember(recon) { mutableStateOf(recon.cashierNote) }
+  var note by remember(recon.id) { mutableStateOf(recon.cashierNote) }
 
   val collectedCash = cashInput.toDoubleOrNull() ?: 0.0
   val verifiedDigital = digitalInput.toDoubleOrNull() ?: 0.0
-  val cashVariance = collectedCash - recon.cashRevenue
+  val cashVariance = kotlin.math.round((collectedCash - recon.cashRevenue) * 100.0) / 100.0
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -1290,16 +1183,45 @@ private fun VerifyWaiterEodDialog(
           verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
           Text(
-            text = "ተረካቢ ካሼር: $cashierName\nየሚጠበቅ ጥሬ ገንዘብ: ${recon.cashRevenue.toInt()} ብር • ዲጂታል: ${recon.digitalRevenue.toInt()} ብር",
+            text = "ቀን: ${recon.dateLabel} • ተረካቢ ካሼር: $cashierName\nየሚጠበቅ ጥሬ ገንዘብ: ${formatEtbAmount(recon.cashRevenue)} ብር • ዲጂታል: ${formatEtbAmount(recon.digitalRevenue)} ብር",
             color = GahwaTextSecondary,
             fontSize = 12.sp
           )
 
+          if (recon.unpaidOrdersCount > 0) {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(GahwaRedBg)
+                .border(1.dp, GahwaRedBorder, RoundedCornerShape(10.dp))
+                .padding(10.dp)
+            ) {
+              Text(
+                text = "⚠️ ${recon.unpaidOrdersCount} ያልተከፈሉ ትዕዛዞች (${formatEtbAmount(recon.unpaidRevenue)} ብር) አሉ። ከማረጋገጥዎ በፊት ክፍያው መጠናቀቁን ያረጋግጡ።",
+                color = GahwaRedText,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+              )
+            }
+          }
+
+          if (!recon.isSubmitted) {
+            Text(
+              text = "ማሳሰቢያ፡ አስተናጋጁ እስካሁን ፈረቃውን አልዘጋም (Waiter has not submitted yet).",
+              color = GahwaAmberText,
+              fontSize = 11.sp,
+              fontWeight = FontWeight.SemiBold
+            )
+          }
+
           OutlinedTextField(
             value = cashInput,
-            onValueChange = { input -> if (input.all { it.isDigit() || it == '.' }) cashInput = input },
+            onValueChange = { input ->
+              if (input.isEmpty() || input.matches(Regex("^\\d*(\\.\\d{0,2})?$"))) cashInput = input
+            },
             label = { Text("ከአስተናጋጅ የተሰበሰበ ጥሬ ገንዘብ (Collected Cash)") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier
               .fillMaxWidth()
               .testTag("cashier_eod_cash_input"),
@@ -1314,9 +1236,11 @@ private fun VerifyWaiterEodDialog(
 
           OutlinedTextField(
             value = digitalInput,
-            onValueChange = { input -> if (input.all { it.isDigit() || it == '.' }) digitalInput = input },
+            onValueChange = { input ->
+              if (input.isEmpty() || input.matches(Regex("^\\d*(\\.\\d{0,2})?$"))) digitalInput = input
+            },
             label = { Text("የተረጋገጠ ቴሌብር/ሲቢኢ ብር (Verified Digital)") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier
               .fillMaxWidth()
               .testTag("cashier_eod_digital_input"),
@@ -1354,8 +1278,8 @@ private fun VerifyWaiterEodDialog(
             Text(
               text = when {
                 cashVariance == 0.0 -> "✓ የጥሬ ገንዘብ ርክክብ ትክክል ነው (0 ብር ልዩነት)"
-                cashVariance > 0.0 -> "ትርፍ ጥሬ ገንዘብ: +${cashVariance.toInt()} ብር"
-                else -> "⚠️ የጥሬ ገንዘብ ጉድለት: ${cashVariance.toInt()} ብር"
+                cashVariance > 0.0 -> "ትርፍ ጥሬ ገንዘብ: +${formatEtbAmount(cashVariance)} ብር"
+                else -> "⚠️ የጥሬ ገንዘብ ጉድለት: ${formatEtbAmount(cashVariance)} ብር"
               },
               color = when {
                 cashVariance == 0.0 -> GahwaGreenText

@@ -74,8 +74,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.model.isValidCafeCode
-import com.example.model.normalizeCafeCode
+import com.example.model.isValidStaffInviteCode
+import com.example.model.normalizeStaffInviteCode
 import com.example.ui.CafeViewModel
 import com.example.ui.theme.AdaptiveContainer
 import com.example.ui.theme.GahwaCanvasBg
@@ -401,7 +401,7 @@ private fun OnboardingWelcomeView(
           Spacer(modifier = Modifier.height(12.dp))
 
           Text(
-            text = "Enter personal details to you\nemployee account",
+            text = "Enter personal details to your\nemployee account",
             color = Color.White.copy(alpha = 0.88f),
             fontSize = if (spec.isTabletOrWide) 17.sp else 15.sp,
             fontWeight = FontWeight.Medium,
@@ -734,14 +734,14 @@ private fun OnboardingRegisterView(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-              text = "Creates an isolated cloud workspace & unique Join Code (GHW-XXXXX) for your cafe team.",
+              text = "Creates an isolated cloud workspace for your cafe. Generate unique single-use invite codes for each staff member inside Manager Staff Management.",
               color = GahwaWarmMuted,
               fontSize = 11.5.sp,
               lineHeight = 16.sp
             )
           } else {
             Text(
-              text = "Cafe Join Code • የካፌ መለያ ኮድ",
+              text = "Personal Invite Code • የግል መጋበዣ ኮድ",
               color = ObTextMuted,
               fontSize = 12.sp,
               fontWeight = FontWeight.SemiBold
@@ -754,7 +754,7 @@ private fun OnboardingRegisterView(
                 showError = false
                 pendingApprovalMessage = null
               },
-              placeholder = { Text("e.g. GHW-7K2M9", color = GahwaPlaceholder, fontSize = 13.5.sp) },
+              placeholder = { Text("e.g. GHW-8K2M-9P4Q", color = GahwaPlaceholder, fontSize = 13.5.sp) },
               keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
               singleLine = true,
               shape = RoundedCornerShape(12.dp),
@@ -770,7 +770,7 @@ private fun OnboardingRegisterView(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-              text = "Get this code from your Manager (or if your Manager already added your Google email, tap Sign in directly).",
+              text = "Enter the unique 1-time code generated for you by your Manager (cannot be shared with others). If your Manager added your Google email directly, tap Sign in instead.",
               color = GahwaWarmMuted,
               fontSize = 11.5.sp,
               lineHeight = 16.sp
@@ -869,14 +869,14 @@ private fun OnboardingRegisterView(
                 return@GoogleSignInOriginalButton
               }
               val cleanCafeName = cafeNameInput.trim()
-              val normCafeCode = normalizeCafeCode(cafeCodeInput)
+              val normCafeCode = normalizeStaffInviteCode(cafeCodeInput)
               if (isManagerSelected && cleanCafeName.isBlank()) {
                 errorMessage = "እባክዎ የካፌዎን ስም ያስገቡ (Enter your Cafe / Business Name)"
                 showError = true
                 return@GoogleSignInOriginalButton
               }
-              if (!isManagerSelected && !isValidCafeCode(normCafeCode)) {
-                errorMessage = "እባክዎ ትክክለኛ የካፌ መለያ ኮድ (GHW-XXXXX) ያስገቡ (Enter a valid Cafe Join Code like GHW-7K2M9)"
+              if (!isManagerSelected && !isValidStaffInviteCode(normCafeCode)) {
+                errorMessage = "እባክዎ ከስራ አስኪያጅ የተሰጠዎትን የግል ኮድ (GHW-XXXX-XXXX) ያስገቡ (Enter your unique 1-time invite code like GHW-8K2M-9P4Q)"
                 showError = true
                 return@GoogleSignInOriginalButton
               }

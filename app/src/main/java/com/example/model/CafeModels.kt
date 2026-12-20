@@ -67,6 +67,40 @@ fun isValidCafeCode(code: String): Boolean {
   return clean.length in 4..64 && CAFE_CODE_REGEX.matches(clean)
 }
 
+const val INVITE_STATUS_UNUSED = "unused"
+const val INVITE_STATUS_USED = "used"
+private val STAFF_INVITE_CODE_REGEX = Regex("^GHW-[A-Z0-9]{4}-[A-Z0-9]{4}$")
+
+fun generateStaffInviteCode(): String {
+  val part1 = buildString(4) { repeat(4) { append(CAFE_CODE_ALPHABET.random()) } }
+  val part2 = buildString(4) { repeat(4) { append(CAFE_CODE_ALPHABET.random()) } }
+  return "$CAFE_CODE_PREFIX$part1-$part2"
+}
+
+fun normalizeStaffInviteCode(raw: String): String =
+  raw.trim().uppercase().replace(" ", "")
+
+fun isValidStaffInviteCode(code: String): Boolean {
+  val clean = normalizeStaffInviteCode(code)
+  return STAFF_INVITE_CODE_REGEX.matches(clean)
+}
+
+data class StaffInviteCode(
+  val code: String,
+  val cafeId: String,
+  val cafeName: String = "",
+  val staffName: String,
+  val assignedRole: String,
+  val waiterSection: String = "ውስጥ",
+  val createdByUid: String = "",
+  val status: String = INVITE_STATUS_UNUSED,
+  val usedByUid: String = "",
+  val usedByEmail: String = "",
+  val createdAtMs: Long = System.currentTimeMillis()
+) {
+  val isUsed: Boolean get() = status.equals(INVITE_STATUS_USED, ignoreCase = true)
+}
+
 data class UserProfile(
   val fullName: String = "",
   val email: String = "",
@@ -338,10 +372,63 @@ data class WaiterReportEntry(
   val servedSections: List<HistoricalServedSection>
 )
 
+fun todayDateLabel(timestampMs: Long = System.currentTimeMillis()): String {
+  return java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(timestampMs))
+}
+
+fun isTimestampOnDate(timestampMs: Long, dateLabel: String): Boolean {
+  if (dateLabel.isBlank()) return true
+  return todayDateLabel(timestampMs) == dateLabel.trim()
+}
+
+fun normalizeWaiterKey(waiterName: String): String {
+  val stripped = waiterName.takeWhile { it != '(' }.trim()
+  return stripped.ifBlank { waiterName.trim() }
+    .replace(Regex("\\s+"), " ")
+    .lowercase(java.util.Locale.ROOT)
+}
+
+fun doesWaiterMatch(first: String, second: String): Boolean {
+  val fFull = first.trim().replace(Regex("\\s+"), " ").lowercase(java.util.Locale.ROOT)
+  val sFull = second.trim().replace(Regex("\\s+"), " ").lowercase(java.util.Locale.ROOT)
+  if (fFull.isEmpty() || sFull.isEmpty()) return false
+  if (fFull == sFull) return true
+  val fKey = normalizeWaiterKey(first)
+  val sKey = normalizeWaiterKey(second)
+  return fKey.isNotEmpty() && sKey.isNotEmpty() && fKey == sKey
+}
+
+fun effectivePaymentMethod(order: CafeOrder): PaymentMethod? {
+  return order.cashierVerificationMethod ?: order.paymentMethod
+}
+
+fun formatEtbAmount(amount: Double): String {
+  val rounded = kotlin.math.round(amount * 100.0) / 100.0
+  return if (kotlin.math.abs(rounded - rounded.toLong().toDouble()) < 0.005) {
+    rounded.toLong().toString()
+  } else {
+    String.format(java.util.Locale.US, "%.2f", rounded)
+  }
+}
+
+enum class ShiftReconciliationSyncState {
+  IDLE,
+  SYNCING,
+  SYNCED,
+  PENDING_RETRY,
+  ERROR
+}
+
+sealed interface ShiftSubmitResult {
+  data class Submitted(val reconciliation: WaiterShiftReconciliation) : ShiftSubmitResult
+  data class BlockedUnpaidOrders(val unpaidCount: Int, val unpaidAmount: Double) : ShiftSubmitResult
+}
+
 fun buildReconciliationId(dateLabel: String, waiterName: String): String {
   val safeDate = dateLabel.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
-  val asciiName = waiterName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
-  val suffix = asciiName.ifBlank { waiterName.hashCode().toUInt().toString(16) }
+  val baseName = normalizeWaiterKey(waiterName).ifBlank { waiterName.trim().lowercase(java.util.Locale.ROOT) }
+  val asciiName = baseName.replace(Regex("[^a-z0-9]+"), "_").trim('_')
+  val suffix = asciiName.ifBlank { baseName.hashCode().toUInt().toString(16) }
   return "recon_${safeDate}_${suffix}".take(120)
 }
 
@@ -373,8 +460,10 @@ data class WaiterShiftReconciliation(
   val verifiedDigitalAmount: Double = 0.0,
   val cashierNote: String = ""
 ) {
+  val paidOrdersCount: Int get() = (totalOrders - unpaidOrdersCount).coerceAtLeast(0)
   val digitalRevenue: Double get() = telebirrRevenue + cbeRevenue
-  val expectedCollectedTotal: Double get() = cashRevenue + digitalRevenue
+  val unspecifiedPaidRevenue: Double get() = (totalRevenue - (cashRevenue + digitalRevenue)).coerceAtLeast(0.0)
+  val expectedCollectedTotal: Double get() = totalRevenue
   val cashierCashVariance: Double get() = collectedCashByCashier - cashRevenue
 }
 
@@ -511,7 +600,7 @@ fun isDrinkItem(menuItemId: String, name: String, category: String? = null): Boo
       n.contains("juice") || n.contains("ጁስ") ||
       n.contains("water") || n.contains("ውሃ") ||
       n.contains("drink") || n.contains("መጠጥ") ||
-      n.contains("ለስላሳ") || n.contains("sprice") ||
+      n.contains("ለስላሳ") || n.contains("sprice") || n.contains("spris") ||
       n.contains("ስፕሪስ") || n.contains("እስፐርስ") || n.contains("አስፐሪስ") ||
       n.contains("telba") || n.contains("ተልባ") ||
       n.contains("punch") || n.contains("ፑንች") ||
@@ -595,7 +684,8 @@ fun calculateExpectedServeware(
         nameLower.contains("tea") || nameLower.contains("ሻይ") ||
         nameLower.contains("milk") || nameLower.contains("ወተት") ||
         nameLower.contains("kashir") || nameLower.contains("ቀሽር") ||
-        nameLower.contains("pent") || nameLower.contains("ለውዝ") -> {
+        nameLower.contains("pent") || nameLower.contains("ለውዝ") ||
+        nameLower.contains("አስፐሪስ") -> {
         cups += qty
         spoons += qty
       }
@@ -605,7 +695,7 @@ fun calculateExpectedServeware(
         nameLower.contains("juice") || nameLower.contains("ጁስ") ||
         nameLower.contains("avocado") || nameLower.contains("አቮካዶ") ||
         nameLower.contains("mango") || nameLower.contains("ማንጎ") ||
-        nameLower.contains("sprice") || nameLower.contains("እስፐርስ") || nameLower.contains("ስፕሪስ") ||
+        nameLower.contains("sprice") || nameLower.contains("spris") || nameLower.contains("እስፐርስ") || nameLower.contains("ስፕሪስ") ||
         nameLower.contains("telba") || nameLower.contains("ተልባ") ||
         nameLower.contains("pineapple") || nameLower.contains("አናናስ") ||
         nameLower.contains("habhab") || nameLower.contains("ሀብሀብ") ||
@@ -662,6 +752,121 @@ fun calculateExpectedServeware(
     spoons = spoons,
     juiceGlasses = juiceGlasses
   )
+}
+
+data class MenuItemStockAvailability(
+  val isAvailable: Boolean,
+  val maxAddableQty: Int,
+  val blockingReason: String? = null,
+  val missingIngredient: String? = null
+)
+
+/**
+ * Evaluates whether each [MenuItem] can be added to the active [cart] (and how many more units),
+ * validating BOTH [MenuItem.isAvailable] / [MenuItem.stockQuantity] AND all recipe ingredients
+ * against [inventory] after subtracting quantities already reserved by items in [cart].
+ */
+fun calculateMenuItemAvailability(
+  menuItems: List<MenuItem>,
+  recipes: List<RecipeItem>,
+  inventory: List<InventoryItem>,
+  cart: Map<String, Int> = emptyMap()
+): Map<String, MenuItemStockAvailability> {
+  val invByName = inventory.associateBy { it.itemName.trim().lowercase() }
+  val recipesByMenuId = recipes.groupBy { it.menuItemId }
+
+  // Reserve ingredients already in the current cart
+  val reservedByInvKey = mutableMapOf<String, Double>()
+  for ((cartMenuId, cartQty) in cart) {
+    if (cartQty <= 0) continue
+    val itemRecipes = recipesByMenuId[cartMenuId].orEmpty()
+    if (itemRecipes.isNotEmpty()) {
+      for (rec in itemRecipes) {
+        val key = rec.inventoryItemName.trim().lowercase()
+        reservedByInvKey[key] = (reservedByInvKey[key] ?: 0.0) + (rec.quantityNeeded * cartQty)
+      }
+    } else {
+      val menuNameKey = menuItems.find { it.id == cartMenuId }?.name?.trim()?.lowercase()
+      if (menuNameKey != null && invByName.containsKey(menuNameKey)) {
+        reservedByInvKey[menuNameKey] = (reservedByInvKey[menuNameKey] ?: 0.0) + cartQty.toDouble()
+      }
+    }
+  }
+
+  return menuItems.associate { item ->
+    val inCart = cart[item.id] ?: 0
+    if (!item.isAvailable) {
+      return@associate item.id to MenuItemStockAvailability(
+        isAvailable = false,
+        maxAddableQty = 0,
+        blockingReason = "${item.name} አልቋል / በአሁኑ ጊዜ አይገኝም (Item is currently unavailable)"
+      )
+    }
+
+    var maxAddable = Int.MAX_VALUE
+    var reason: String? = null
+    var missingIng: String? = null
+
+    if (item.trackStock) {
+      val remainingDirect = (item.stockQuantity - inCart).coerceAtLeast(0)
+      if (remainingDirect <= 0) {
+        return@associate item.id to MenuItemStockAvailability(
+          isAvailable = false,
+          maxAddableQty = 0,
+          blockingReason = "${item.name} ክምችት አልቋል (Out of stock: 0 remaining)"
+        )
+      }
+      maxAddable = minOf(maxAddable, remainingDirect)
+    }
+
+    val itemRecipes = recipesByMenuId[item.id].orEmpty()
+    if (itemRecipes.isNotEmpty() && invByName.isNotEmpty()) {
+      for (rec in itemRecipes) {
+        if (rec.quantityNeeded <= 0.0) continue
+        val inv = invByName[rec.inventoryItemName.trim().lowercase()] ?: continue
+        val reserved = reservedByInvKey[inv.itemName.trim().lowercase()] ?: 0.0
+        val remainingStock = (inv.currentStock - reserved).coerceAtLeast(0.0)
+        val possibleUnits = kotlin.math.floor((remainingStock + 1e-6) / rec.quantityNeeded).toInt()
+        if (possibleUnits <= 0) {
+          return@associate item.id to MenuItemStockAvailability(
+            isAvailable = false,
+            maxAddableQty = 0,
+            blockingReason = "የምግብ ግብዓት አልቋል: ${inv.itemName} (Insufficient ${inv.itemName}: ${remainingStock} ${inv.unit} left)",
+            missingIngredient = inv.itemName
+          )
+        }
+        if (possibleUnits < maxAddable) {
+          maxAddable = possibleUnits
+          reason = "የ${inv.itemName} ክምችት የቀረው ለ$possibleUnits ብቻ ነው"
+          missingIng = inv.itemName
+        }
+      }
+    } else if (invByName.isNotEmpty()) {
+      val fallbackInv = invByName[item.name.trim().lowercase()]
+      if (fallbackInv != null) {
+        val reserved = reservedByInvKey[fallbackInv.itemName.trim().lowercase()] ?: 0.0
+        val remainingStock = (fallbackInv.currentStock - reserved).coerceAtLeast(0.0)
+        val possibleUnits = kotlin.math.floor(remainingStock + 1e-6).toInt()
+        if (possibleUnits <= 0) {
+          return@associate item.id to MenuItemStockAvailability(
+            isAvailable = false,
+            maxAddableQty = 0,
+            blockingReason = "የክምችት እቃ አልቋል: ${fallbackInv.itemName} (Out of stock)",
+            missingIngredient = fallbackInv.itemName
+          )
+        }
+        maxAddable = minOf(maxAddable, possibleUnits)
+      }
+    }
+
+    val normalizedMax = if (maxAddable == Int.MAX_VALUE) 999 else maxAddable.coerceAtLeast(0)
+    item.id to MenuItemStockAvailability(
+      isAvailable = normalizedMax > 0,
+      maxAddableQty = normalizedMax,
+      blockingReason = if (normalizedMax <= 0) reason ?: "${item.name} ክምችት አልቋል" else null,
+      missingIngredient = missingIng
+    )
+  }
 }
 
 
