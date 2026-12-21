@@ -358,25 +358,26 @@ class RevenueAnalyticsTest {
   }
 
   @Test
-  fun `low stock alerts include low and out of stock menu items and clear on restock or dismiss`() {
+  fun `low stock alerts come strictly from inventory items and clear on restock or dismiss`() {
     val repo = com.example.data.CafeRepository()
 
-    // Initial catalog includes low-stock Cake (6/10) and out-of-stock Soft Drink (0/10)
-    val initialAlerts = repo.activeLowStockAlerts.value
-    assertTrue(initialAlerts.any { it.itemName.contains("Cake", ignoreCase = true) })
-    assertTrue(initialAlerts.any { it.itemName.contains("Soft Drink", ignoreCase = true) })
+    // Menu items are ordering catalog only — starter catalog must not flash false low-stock alerts
+    assertTrue(repo.activeLowStockAlerts.value.isEmpty())
+    repo.updateMenuItemStock("m1", 0)
+    assertTrue(repo.activeLowStockAlerts.value.isEmpty())
 
-    // Lowering Coffee stock below threshold creates a low-stock alert
-    repo.updateMenuItemStock("m1", 4)
-    assertTrue(repo.activeLowStockAlerts.value.any { it.itemName.contains("coffee", ignoreCase = true) })
+    // Adding a low-stock Inventory item raises an alert
+    repo.addInventoryItem("Cake Slices", currentStock = 4.0, unitCost = 30.0, threshold = 10.0, unit = "pcs")
+    assertTrue(repo.activeLowStockAlerts.value.any { it.itemName == "Cake Slices" })
 
-    // Restocking Coffee above threshold clears its low-stock alert automatically
-    repo.restockMenuItem("m1", 20)
-    assertTrue(repo.activeLowStockAlerts.value.none { it.itemName.contains("coffee", ignoreCase = true) })
+    // Restocking above threshold clears its alert automatically
+    repo.restockInventoryItem("Cake Slices", 10.0)
+    assertTrue(repo.activeLowStockAlerts.value.none { it.itemName == "Cake Slices" })
 
-    // Dismissing an alert removes it from active alerts
-    val cakeAlert = repo.activeLowStockAlerts.value.first { it.itemName.contains("Cake", ignoreCase = true) }
-    repo.dismissLowStockAlert(cakeAlert.id)
-    assertTrue(repo.activeLowStockAlerts.value.none { it.id == cakeAlert.id })
+    // Dismissing an inventory alert removes it from active alerts
+    repo.addInventoryItem("Soft Drinks", currentStock = 2.0, unitCost = 32.0, threshold = 10.0, unit = "pcs")
+    val softDrinkAlert = repo.activeLowStockAlerts.value.first { it.itemName == "Soft Drinks" }
+    repo.dismissLowStockAlert(softDrinkAlert.id)
+    assertTrue(repo.activeLowStockAlerts.value.none { it.id == softDrinkAlert.id })
   }
 }

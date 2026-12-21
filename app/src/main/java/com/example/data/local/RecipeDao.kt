@@ -32,6 +32,9 @@ interface RecipeDao {
   @Query("UPDATE recipes SET inventory_item_name = :newName WHERE inventory_item_name = :oldName")
   suspend fun updateIngredientName(oldName: String, newName: String)
 
+  @Query("DELETE FROM recipes WHERE LOWER(TRIM(inventory_item_name)) = LOWER(TRIM(:ingredientName))")
+  suspend fun deleteRecipesForIngredient(ingredientName: String)
+
   @Query("DELETE FROM recipes")
   suspend fun clearAll()
 }

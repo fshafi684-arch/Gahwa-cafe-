@@ -44,9 +44,16 @@ import com.example.ui.theme.GahwaUploadedBg
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.ProvideSafeTextToolbar
 
+import com.example.model.ManagerTab
+import com.example.util.CafeNotificationHelper
+import com.example.util.CafeNotificationScheduler
+
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    CafeNotificationHelper.ensureChannels(this)
+    CafeNotificationScheduler.schedulePeriodicChecks(this)
+    val initialManagerTab = intent?.getStringExtra(CafeNotificationHelper.EXTRA_TARGET_MANAGER_TAB)
     enableEdgeToEdge()
     setContent {
       MyApplicationTheme {
@@ -55,7 +62,10 @@ class MainActivity : ComponentActivity() {
             containerColor = GahwaUploadedBg,
             modifier = Modifier.fillMaxSize()
           ) { innerPadding ->
-            GahwaCafeApp(modifier = Modifier.padding(innerPadding))
+            GahwaCafeApp(
+              initialManagerTab = initialManagerTab,
+              modifier = Modifier.padding(innerPadding)
+            )
           }
         }
       }
@@ -66,11 +76,19 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun GahwaCafeApp(
   viewModel: CafeViewModel = viewModel(),
+  initialManagerTab: String? = null,
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
   LaunchedEffect(Unit) {
     viewModel.initializeAsync(context)
+    CafeNotificationHelper.ensureChannels(context)
+    CafeNotificationScheduler.schedulePeriodicChecks(context)
+    if (!initialManagerTab.isNullOrBlank()) {
+      ManagerTab.entries.firstOrNull { it.name == initialManagerTab }?.let { tab ->
+        viewModel.setManagerTab(tab)
+      }
+    }
   }
 
   val currentPortal by viewModel.currentPortal.collectAsState()

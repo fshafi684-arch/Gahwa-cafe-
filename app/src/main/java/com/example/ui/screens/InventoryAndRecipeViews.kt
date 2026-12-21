@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.InventoryItem
 import com.example.model.MenuItem
 import com.example.model.RecipeItem
+import com.example.model.parseSafeStockNumber
 import com.example.ui.CafeViewModel
 import com.example.ui.theme.AdaptiveContainer
 import com.example.ui.theme.GahwaCardBg
@@ -108,6 +109,8 @@ fun RawInventoryTabContent(
   modifier: Modifier = Modifier
 ) {
   val inventory by viewModel.inventory.collectAsState()
+  val inventorySyncError by viewModel.inventorySyncError.collectAsState()
+  val pendingInventorySyncCount by viewModel.pendingInventorySyncCount.collectAsState()
   val scope = rememberCoroutineScope()
 
   var searchQuery by remember { mutableStateOf("") }
@@ -242,6 +245,63 @@ fun RawInventoryTabContent(
                   fontSize = 14.sp
                 )
               }
+            }
+          }
+        }
+      }
+    }
+
+    if (inventorySyncError != null || pendingInventorySyncCount > 0) {
+      item {
+        Card(
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("inventory_sync_warning_banner"),
+          shape = RoundedCornerShape(14.dp),
+          colors = CardDefaults.cardColors(containerColor = Color(0xFF3B2412)),
+          border = BorderStroke(1.dp, Color(0xFFF59E0B))
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            Icon(
+              imageVector = Icons.Default.Warning,
+              contentDescription = "Sync warning",
+              tint = Color(0xFFFBBF24),
+              modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = if (pendingInventorySyncCount > 0) {
+                  "$pendingInventorySyncCount የክምችት ለውጦች ወደ ክላውድ ለመላክ እየጠበቁ ነው"
+                } else {
+                  "የክምችት ክላውድ ማመሳሰል ማስጠንቀቂያ"
+                },
+                color = Color(0xFFFEF3C7),
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp
+              )
+              inventorySyncError?.let { err ->
+                Text(
+                  text = err,
+                  color = Color(0xFFFDE68A),
+                  fontSize = 11.sp,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis
+                )
+              }
+            }
+            OutlinedButton(
+              onClick = { viewModel.retryPendingInventorySyncs() },
+              border = BorderStroke(1.dp, Color(0xFFFBBF24)),
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier.testTag("inventory_sync_retry_button")
+            ) {
+              Text("ድገም", color = Color(0xFFFEF3C7), fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
           }
         }
@@ -844,9 +904,9 @@ fun RecipeMatrixTabContent(
                                 snackbarHostState.showSnackbar("ግብዓት '${rec.inventoryItemName}' ተነስቷል")
                               }
                             },
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.testTag("remove_recipe_btn_${menuItem.id}_${rec.inventoryItemName}")
                           ) {
-                            Icon(Icons.Default.Close, contentDescription = "Remove", tint = Color(0xFFEF4444), modifier = Modifier.size(13.dp))
+                            Icon(Icons.Default.Close, contentDescription = "Remove ${rec.inventoryItemName}", tint = Color(0xFFEF4444), modifier = Modifier.size(16.dp))
                           }
                         }
                       }
@@ -1010,9 +1070,9 @@ fun RecipeMatrixTabContent(
                             snackbarHostState.showSnackbar("ግብዓት '${rec.inventoryItemName}' ተነስቷል")
                           }
                         },
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.testTag("remove_recipe_btn_${menuItem.id}_${rec.inventoryItemName}")
                       ) {
-                        Icon(Icons.Default.Close, contentDescription = "Remove", tint = Color(0xFFEF4444), modifier = Modifier.size(13.dp))
+                        Icon(Icons.Default.Close, contentDescription = "Remove ${rec.inventoryItemName}", tint = Color(0xFFEF4444), modifier = Modifier.size(16.dp))
                       }
                     }
                   }
@@ -1062,8 +1122,7 @@ fun AddInventoryItemDialog(
   var costStr by remember { mutableStateOf("25.0") }
   var thresholdStr by remember { mutableStateOf("10.0") }
   var unit by remember { mutableStateOf("kg") }
-
-  val units = listOf("kg", "L", "pcs", "packets", "bottle", "units")
+  var validationError by remember { mutableStateOf<String?>(null) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -1080,24 +1139,36 @@ fun AddInventoryItemDialog(
       ) {
         OutlinedTextField(
           value = name,
-          onValueChange = { name = it },
+          onValueChange = {
+            name = it
+            validationError = null
+          },
           label = { Text("የጥሬ ዕቃ ስም (Item Name)") },
+          isError = validationError != null && name.isBlank(),
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("add_inv_name_input")
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedTextField(
             value = stockStr,
-            onValueChange = { stockStr = it },
+            onValueChange = {
+              stockStr = it
+              validationError = null
+            },
             label = { Text("የአሁን ክምችት (Stock)") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            isError = validationError != null && parseSafeStockNumber(stockStr) == null,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,
             modifier = Modifier.weight(1f).testTag("add_inv_stock_input")
           )
           OutlinedTextField(
             value = unit,
-            onValueChange = { unit = it },
+            onValueChange = {
+              unit = it
+              validationError = null
+            },
             label = { Text("መለኪያ (Unit)") },
+            isError = validationError != null && unit.isBlank(),
             singleLine = true,
             modifier = Modifier.weight(1f).testTag("add_inv_unit_input")
           )
@@ -1105,19 +1176,35 @@ fun AddInventoryItemDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedTextField(
             value = costStr,
-            onValueChange = { costStr = it },
+            onValueChange = {
+              costStr = it
+              validationError = null
+            },
             label = { Text("የአንዱ ወጪ (Unit Cost ETB)") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            isError = validationError != null && parseSafeStockNumber(costStr) == null,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,
             modifier = Modifier.weight(1f).testTag("add_inv_cost_input")
           )
           OutlinedTextField(
             value = thresholdStr,
-            onValueChange = { thresholdStr = it },
+            onValueChange = {
+              thresholdStr = it
+              validationError = null
+            },
             label = { Text("ማስጠንቀቂያ ገደብ (Threshold)") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            isError = validationError != null && parseSafeStockNumber(thresholdStr) == null,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,
             modifier = Modifier.weight(1f).testTag("add_inv_threshold_input")
+          )
+        }
+        validationError?.let { err ->
+          Text(
+            text = err,
+            color = Color(0xFFEF4444),
+            fontSize = 12.sp,
+            modifier = Modifier.testTag("add_inv_error_text")
           )
         }
       }
@@ -1126,14 +1213,22 @@ fun AddInventoryItemDialog(
     confirmButton = {
       Button(
         onClick = {
-          if (name.isNotBlank()) {
-            val stock = stockStr.toDoubleOrNull() ?: 0.0
-            val cost = costStr.toDoubleOrNull() ?: 0.0
-            val threshold = thresholdStr.toDoubleOrNull() ?: 5.0
-            onConfirm(name.trim(), stock, cost, threshold, unit.trim())
+          val trimmedName = name.trim()
+          val trimmedUnit = unit.trim()
+          val stock = parseSafeStockNumber(stockStr)
+          val cost = parseSafeStockNumber(costStr)
+          val threshold = parseSafeStockNumber(thresholdStr)
+          when {
+            trimmedName.isEmpty() -> validationError = "እባክዎ የጥሬ ዕቃውን ስም ያስገቡ"
+            trimmedUnit.isEmpty() -> validationError = "እባክዎ መለኪያ (Unit) ያስገቡ"
+            stock == null -> validationError = "እባክዎ ትክክለኛ የክምችት ቁጥር ያስገቡ (0 ወይም በላይ)"
+            cost == null -> validationError = "እባክዎ ትክክለኛ የአንዱ ወጪ ያስገቡ (0 ወይም በላይ)"
+            threshold == null -> validationError = "እባክዎ ትክክለኛ ማስጠንቀቂያ ገደብ ያስገቡ (0 ወይም በላይ)"
+            else -> onConfirm(trimmedName, stock, cost, threshold, trimmedUnit)
           }
         },
-        colors = ButtonDefaults.buttonColors(containerColor = HbCaramel)
+        colors = ButtonDefaults.buttonColors(containerColor = HbCaramel),
+        modifier = Modifier.testTag("add_inv_save_btn")
       ) {
         Text("መዝግብ (Save)", color = HbFrothWhite, fontWeight = FontWeight.Bold)
       }
@@ -1153,6 +1248,7 @@ fun QuickRestockDialog(
   onRestock: (Double) -> Unit
 ) {
   var customAmountStr by remember { mutableStateOf("10.0") }
+  var validationError by remember { mutableStateOf<String?>(null) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -1180,7 +1276,10 @@ fun QuickRestockDialog(
         ) {
           listOf(5.0, 10.0, 25.0, 50.0).forEach { amt ->
             OutlinedButton(
-              onClick = { customAmountStr = amt.toString() },
+              onClick = {
+                customAmountStr = amt.toString()
+                validationError = null
+              },
               modifier = Modifier.weight(1f),
               shape = RoundedCornerShape(10.dp),
               border = BorderStroke(1.dp, if (customAmountStr == amt.toString()) HbCaramel else GahwaSolidCardBorder)
@@ -1192,9 +1291,14 @@ fun QuickRestockDialog(
 
         OutlinedTextField(
           value = customAmountStr,
-          onValueChange = { customAmountStr = it },
+          onValueChange = {
+            customAmountStr = it
+            validationError = null
+          },
           label = { Text("የሚጨመረው ብዛት (${item.unit})") },
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+          isError = validationError != null,
+          supportingText = validationError?.let { err -> { Text(err, color = Color(0xFFEF4444)) } },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("restock_amount_input")
         )
@@ -1204,12 +1308,15 @@ fun QuickRestockDialog(
     confirmButton = {
       Button(
         onClick = {
-          val amt = customAmountStr.toDoubleOrNull() ?: 0.0
-          if (amt > 0) {
+          val amt = parseSafeStockNumber(customAmountStr)
+          if (amt != null && amt > 0.0) {
             onRestock(amt)
+          } else {
+            validationError = "እባክዎ ከ 0 በላይ ትክክለኛ ቁጥር ያስገቡ"
           }
         },
-        colors = ButtonDefaults.buttonColors(containerColor = HbCaramel)
+        colors = ButtonDefaults.buttonColors(containerColor = HbCaramel),
+        modifier = Modifier.testTag("restock_confirm_btn")
       ) {
         Text("ክምችት ጨምር", color = HbFrothWhite, fontWeight = FontWeight.Bold)
       }
@@ -1228,11 +1335,12 @@ fun EditInventoryItemDialog(
   onDismiss: () -> Unit,
   onSave: (newName: String, stock: Double, cost: Double, threshold: Double, unit: String) -> Unit
 ) {
-  var name by remember { mutableStateOf(item.itemName) }
-  var stockStr by remember { mutableStateOf(item.currentStock.toString()) }
-  var costStr by remember { mutableStateOf(item.unitCost.toString()) }
-  var thresholdStr by remember { mutableStateOf(item.lowStockThreshold.toString()) }
-  var unit by remember { mutableStateOf(item.unit) }
+  var name by remember(item.itemName) { mutableStateOf(item.itemName) }
+  var stockStr by remember(item.itemName) { mutableStateOf(item.currentStock.toString()) }
+  var costStr by remember(item.itemName) { mutableStateOf(item.unitCost.toString()) }
+  var thresholdStr by remember(item.itemName) { mutableStateOf(item.lowStockThreshold.toString()) }
+  var unit by remember(item.itemName) { mutableStateOf(item.unit) }
+  var validationError by remember(item.itemName) { mutableStateOf<String?>(null) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -1263,8 +1371,12 @@ fun EditInventoryItemDialog(
       ) {
         OutlinedTextField(
           value = name,
-          onValueChange = { name = it },
+          onValueChange = {
+            name = it
+            validationError = null
+          },
           label = { Text("የጥሬ ዕቃ ስም (Item Name)") },
+          isError = validationError != null && name.isBlank(),
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("edit_inv_name_input")
         )
@@ -1272,16 +1384,24 @@ fun EditInventoryItemDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedTextField(
             value = stockStr,
-            onValueChange = { stockStr = it },
+            onValueChange = {
+              stockStr = it
+              validationError = null
+            },
             label = { Text("የአሁን ክምችት (Stock)") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            isError = validationError != null && parseSafeStockNumber(stockStr) == null,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,
             modifier = Modifier.weight(1.2f).testTag("edit_stock_input")
           )
           OutlinedTextField(
             value = unit,
-            onValueChange = { unit = it },
+            onValueChange = {
+              unit = it
+              validationError = null
+            },
             label = { Text("መለኪያ (Unit)") },
+            isError = validationError != null && unit.isBlank(),
             singleLine = true,
             modifier = Modifier.weight(0.8f).testTag("edit_inv_unit_input")
           )
@@ -1295,8 +1415,9 @@ fun EditInventoryItemDialog(
           listOf(5.0, 10.0, 25.0, 50.0).forEach { addAmt ->
             OutlinedButton(
               onClick = {
-                val cur = stockStr.toDoubleOrNull() ?: item.currentStock
+                val cur = parseSafeStockNumber(stockStr) ?: item.currentStock
                 stockStr = (cur + addAmt).toString()
+                validationError = null
               },
               modifier = Modifier.weight(1f),
               shape = RoundedCornerShape(8.dp),
@@ -1310,19 +1431,35 @@ fun EditInventoryItemDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedTextField(
             value = costStr,
-            onValueChange = { costStr = it },
+            onValueChange = {
+              costStr = it
+              validationError = null
+            },
             label = { Text("የአንዱ ወጪ (ETB)") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            isError = validationError != null && parseSafeStockNumber(costStr) == null,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,
             modifier = Modifier.weight(1f).testTag("edit_cost_input")
           )
           OutlinedTextField(
             value = thresholdStr,
-            onValueChange = { thresholdStr = it },
+            onValueChange = {
+              thresholdStr = it
+              validationError = null
+            },
             label = { Text("ማስጠንቀቂያ ገደብ") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            isError = validationError != null && parseSafeStockNumber(thresholdStr) == null,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,
             modifier = Modifier.weight(1f).testTag("edit_threshold_input")
+          )
+        }
+        validationError?.let { err ->
+          Text(
+            text = err,
+            color = Color(0xFFEF4444),
+            fontSize = 12.sp,
+            modifier = Modifier.testTag("edit_inv_error_text")
           )
         }
       }
@@ -1331,11 +1468,18 @@ fun EditInventoryItemDialog(
     confirmButton = {
       Button(
         onClick = {
-          if (name.isNotBlank()) {
-            val s = stockStr.toDoubleOrNull() ?: item.currentStock
-            val c = costStr.toDoubleOrNull() ?: item.unitCost
-            val t = thresholdStr.toDoubleOrNull() ?: item.lowStockThreshold
-            onSave(name.trim(), s, c, t, unit.trim().ifBlank { item.unit })
+          val trimmedName = name.trim()
+          val trimmedUnit = unit.trim()
+          val s = parseSafeStockNumber(stockStr)
+          val c = parseSafeStockNumber(costStr)
+          val t = parseSafeStockNumber(thresholdStr)
+          when {
+            trimmedName.isEmpty() -> validationError = "እባክዎ የጥሬ ዕቃውን ስም ያስገቡ"
+            trimmedUnit.isEmpty() -> validationError = "እባክዎ መለኪያ (Unit) ያስገቡ"
+            s == null -> validationError = "እባክዎ ትክክለኛ የክምችት ቁጥር ያስገቡ (0 ወይም በላይ)"
+            c == null -> validationError = "እባክዎ ትክክለኛ የአንዱ ወጪ ያስገቡ (0 ወይም በላይ)"
+            t == null -> validationError = "እባክዎ ትክክለኛ ማስጠንቀቂያ ገደብ ያስገቡ (0 ወይም በላይ)"
+            else -> onSave(trimmedName, s, c, t, trimmedUnit)
           }
         },
         colors = ButtonDefaults.buttonColors(containerColor = HbCaramel),
@@ -1363,6 +1507,7 @@ fun LinkRecipeIngredientDialog(
   var selectedIngredient by remember { mutableStateOf(availableIngredients.firstOrNull()?.itemName ?: "") }
   var quantityStr by remember { mutableStateOf("0.05") }
   var expanded by remember { mutableStateOf(false) }
+  var validationError by remember { mutableStateOf<String?>(null) }
 
   val chosenInv = availableIngredients.find { it.itemName == selectedIngredient }
   val unit = chosenInv?.unit ?: "units"
@@ -1408,6 +1553,7 @@ fun LinkRecipeIngredientDialog(
                 text = { Text("${inv.itemName} (${inv.unit})") },
                 onClick = {
                   selectedIngredient = inv.itemName
+                  validationError = null
                   expanded = false
                 }
               )
@@ -1417,9 +1563,14 @@ fun LinkRecipeIngredientDialog(
 
         OutlinedTextField(
           value = quantityStr,
-          onValueChange = { quantityStr = it },
+          onValueChange = {
+            quantityStr = it
+            validationError = null
+          },
           label = { Text("የሚያስፈልገው መጠን ($unit)") },
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+          isError = validationError != null,
+          supportingText = validationError?.let { err -> { Text(err, color = Color(0xFFEF4444)) } },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("recipe_quantity_input")
         )
@@ -1429,12 +1580,15 @@ fun LinkRecipeIngredientDialog(
     confirmButton = {
       Button(
         onClick = {
-          val qty = quantityStr.toDoubleOrNull() ?: 0.0
-          if (selectedIngredient.isNotBlank() && qty > 0) {
-            onLink(selectedIngredient, qty)
+          val qty = parseSafeStockNumber(quantityStr)
+          when {
+            selectedIngredient.isBlank() -> validationError = "እባክዎ ጥሬ ዕቃ ይምረጡ"
+            qty == null || qty <= 0.0 -> validationError = "እባክዎ ከ 0 በላይ ትክክለኛ መጠን ያስገቡ"
+            else -> onLink(selectedIngredient, qty)
           }
         },
-        colors = ButtonDefaults.buttonColors(containerColor = HbCaramel)
+        colors = ButtonDefaults.buttonColors(containerColor = HbCaramel),
+        modifier = Modifier.testTag("recipe_link_confirm_btn")
       ) {
         Text("አገናኝ (Link)", color = HbFrothWhite, fontWeight = FontWeight.Bold)
       }

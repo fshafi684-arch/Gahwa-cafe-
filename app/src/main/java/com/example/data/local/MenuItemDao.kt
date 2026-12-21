@@ -12,6 +12,9 @@ interface MenuItemDao {
   @Query("SELECT * FROM cafe_menu_items ORDER BY category ASC, name ASC")
   fun getAllMenuItems(): Flow<List<MenuItemEntity>>
 
+  @Query("SELECT * FROM cafe_menu_items ORDER BY category ASC, name ASC")
+  suspend fun getAllMenuItemsList(): List<MenuItemEntity>
+
   @Query("SELECT * FROM cafe_menu_items WHERE id = :id LIMIT 1")
   suspend fun getMenuItemById(id: String): MenuItemEntity?
 
@@ -26,4 +29,7 @@ interface MenuItemDao {
 
   @Query("DELETE FROM cafe_menu_items WHERE id = :id")
   suspend fun delete(id: String)
+
+  @Query("DELETE FROM cafe_menu_items")
+  suspend fun clearAll()
 }

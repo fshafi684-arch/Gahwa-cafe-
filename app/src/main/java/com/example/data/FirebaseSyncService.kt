@@ -14,6 +14,8 @@ import com.example.R
 import com.example.model.BankDepositRecord
 import com.example.model.CafeOrder
 import com.example.model.CloudSyncStatus
+import com.example.model.InventoryItem
+import com.example.model.MenuItem
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.PaymentStatus
@@ -21,6 +23,7 @@ import com.example.model.ServewareBundle
 import com.example.model.ServewareControlRecord
 import com.example.model.ServewareStatus
 import com.example.model.WaiterShiftReconciliation
+import java.security.MessageDigest
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -134,6 +137,14 @@ class FirebaseSyncService(
   private var shiftReconCallback: ((List<WaiterShiftReconciliation>) -> Unit)? = null
   private val shiftReconOwnerUids = ConcurrentHashMap<String, String>()
 
+  private var menuItemsListener: ListenerRegistration? = null
+  private var menuItemsListenerCafeId: String? = null
+  private var menuItemsCallback: ((List<MenuItem>) -> Unit)? = null
+
+  private var inventoryListener: ListenerRegistration? = null
+  private var inventoryListenerCafeId: String? = null
+  private var inventoryCallback: ((List<InventoryItem>) -> Unit)? = null
+
   private var staffListener: ListenerRegistration? = null
   private var staffListenerCafeId: String? = null
   private var staffCallback: ((List<RemoteStaffAccount>) -> Unit)? = null
@@ -159,6 +170,8 @@ class FirebaseSyncService(
         attachBankDepositsListenerIfAuthenticated()
         attachServewareListenerIfAuthenticated()
         attachShiftReconciliationsListenerIfAuthenticated()
+        attachMenuItemsListenerIfAuthenticated()
+        attachInventoryListenerIfAuthenticated()
         scope.launch {
           authConnectedCallback?.invoke()
         }
@@ -381,6 +394,10 @@ class FirebaseSyncService(
     }
   }
 
+  private fun resolveEffectiveCafeId(ctx: CurrentUserCloudContext?): String {
+    return ctx?.cafeId?.takeIf { it.isNotBlank() } ?: activeCafeIdOverride
+  }
+
   private suspend fun resolveWriteCafeId(uid: String): String {
     val overrideId = activeCafeIdOverride.takeIf { isValidCafeCode(it) }
     if (overrideId != null) return overrideId
@@ -392,6 +409,8 @@ class FirebaseSyncService(
     attachBankDepositsListenerIfAuthenticated(forceRefresh = true)
     attachServewareListenerIfAuthenticated(forceRefresh = true)
     attachShiftReconciliationsListenerIfAuthenticated(forceRefresh = true)
+    attachMenuItemsListenerIfAuthenticated(forceRefresh = true)
+    attachInventoryListenerIfAuthenticated(forceRefresh = true)
     attachStaffListenerIfApprovedManager()
   }
 
@@ -1136,12 +1155,288 @@ class FirebaseSyncService(
     shiftReconListener = null
     shiftReconListenerWideScope = null
     shiftReconListenerCafeId = null
+    menuItemsListener?.remove()
+    menuItemsListener = null
+    menuItemsListenerCafeId = null
+    inventoryListener?.remove()
+    inventoryListener = null
+    inventoryListenerCafeId = null
     staffListener?.remove()
     staffListener = null
     staffListenerCafeId = null
     staffInvitesListener?.remove()
     staffInvitesListener = null
     staffInvitesListenerCafeId = null
+  }
+
+  fun startRealtimeMenuItemsSync(onMenuItemsUpdated: (List<MenuItem>) -> Unit) {
+    menuItemsCallback = onMenuItemsUpdated
+    attachMenuItemsListenerIfAuthenticated()
+  }
+
+  fun startRealtimeInventorySync(onInventoryUpdated: (List<InventoryItem>) -> Unit) {
+    inventoryCallback = onInventoryUpdated
+    attachInventoryListenerIfAuthenticated()
+  }
+
+  private fun attachMenuItemsListenerIfAuthenticated(forceRefresh: Boolean = false) {
+    val user = auth.currentUser ?: return
+    val callback = menuItemsCallback ?: return
+    scope.launch {
+      try {
+        val ctx = fetchCurrentUserCloudContext(user.uid)
+        val cafeId = resolveEffectiveCafeId(ctx)
+        if (!isValidCafeCode(cafeId)) return@launch
+        if (!forceRefresh && menuItemsListener != null && menuItemsListenerCafeId == cafeId) return@launch
+        menuItemsListener?.remove()
+        menuItemsListenerCafeId = cafeId
+        menuItemsListener = db.collection(COLLECTION_MENU_ITEMS)
+          .whereEqualTo("cafeId", cafeId)
+          .addSnapshotListener { snapshot, error ->
+            if (error != null) {
+              handleFirestoreError(error, OperationType.LIST, COLLECTION_MENU_ITEMS)
+              return@addSnapshotListener
+            }
+            if (snapshot == null) return@addSnapshotListener
+            val items = snapshot.documents.mapNotNull { doc ->
+              try {
+                val id = doc.getString("id")?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val name = doc.getString("name")?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                MenuItem(
+                  id = id,
+                  name = name,
+                  category = doc.getString("category") ?: "",
+                  price = (doc.get("price") as? Number)?.toDouble() ?: 0.0,
+                  description = doc.getString("description") ?: "",
+                  isAvailable = doc.getBoolean("isAvailable") ?: true,
+                  imageRes = doc.getString("imageRes") ?: "",
+                  costPrice = (doc.get("costPrice") as? Number)?.toDouble() ?: 0.0,
+                  stockQuantity = (doc.get("stockQuantity") as? Number)?.toInt() ?: 0,
+                  trackStock = false,
+                  lowStockThreshold = (doc.get("lowStockThreshold") as? Number)?.toInt() ?: 10,
+                  updatedAt = (doc.get("updatedAtMs") as? Number)?.toLong() ?: 0L
+                )
+              } catch (_: Exception) {
+                null
+              }
+            }
+            if (items.isNotEmpty()) {
+              callback(items)
+            }
+          }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.e(TAG, "Error attaching Firestore menu_items listener", e)
+      }
+    }
+  }
+
+  private fun attachInventoryListenerIfAuthenticated(forceRefresh: Boolean = false) {
+    val user = auth.currentUser ?: return
+    val callback = inventoryCallback ?: return
+    scope.launch {
+      try {
+        val ctx = fetchCurrentUserCloudContext(user.uid)
+        val cafeId = resolveEffectiveCafeId(ctx)
+        if (!isValidCafeCode(cafeId)) return@launch
+        if (!forceRefresh && inventoryListener != null && inventoryListenerCafeId == cafeId) return@launch
+        inventoryListener?.remove()
+        inventoryListenerCafeId = cafeId
+        inventoryListener = db.collection(COLLECTION_INVENTORY)
+          .whereEqualTo("cafeId", cafeId)
+          .addSnapshotListener { snapshot, error ->
+            if (error != null) {
+              handleFirestoreError(error, OperationType.LIST, COLLECTION_INVENTORY)
+              return@addSnapshotListener
+            }
+            if (snapshot == null) return@addSnapshotListener
+            val items = snapshot.documents.mapNotNull { doc ->
+              try {
+                val itemName = doc.getString("itemName")?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                InventoryItem(
+                  itemName = itemName,
+                  currentStock = (doc.get("currentStock") as? Number)?.toDouble() ?: 0.0,
+                  unitCost = (doc.get("unitCost") as? Number)?.toDouble() ?: 0.0,
+                  lowStockThreshold = (doc.get("lowStockThreshold") as? Number)?.toDouble() ?: 0.0,
+                  unit = doc.getString("unit") ?: "units",
+                  updatedAt = (doc.get("updatedAtMs") as? Number)?.toLong() ?: 0L
+                )
+              } catch (_: Exception) {
+                null
+              }
+            }
+            if (items.isNotEmpty()) {
+              callback(items)
+            }
+          }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.e(TAG, "Error attaching Firestore inventory listener", e)
+      }
+    }
+  }
+
+  fun syncMenuItem(
+    item: MenuItem,
+    isStockOnlyUpdate: Boolean = false,
+    onResult: ((Boolean, String?) -> Unit)? = null
+  ) {
+    val user = auth.currentUser ?: run {
+      onResult?.invoke(false, "Not signed in to cloud")
+      return
+    }
+    scope.launch {
+      try {
+        val ctx = fetchCurrentUserCloudContext(user.uid)
+        val cafeId = resolveEffectiveCafeId(ctx)
+        if (!isValidCafeCode(cafeId)) {
+          onResult?.invoke(false, "Cafe workspace not resolved")
+          return@launch
+        }
+        val docId = menuItemDocId(cafeId, item.id)
+        val docRef = db.collection(COLLECTION_MENU_ITEMS).document(docId)
+        val ts = if (item.updatedAt > 0L) item.updatedAt else System.currentTimeMillis()
+        if (isStockOnlyUpdate && ctx?.isManager != true) {
+          docRef.update(
+            mapOf(
+              "stockQuantity" to item.stockQuantity.coerceAtLeast(0),
+              "isAvailable" to item.isAvailable,
+              "updatedAtMs" to ts,
+              "updatedAt" to FieldValue.serverTimestamp(),
+              "userId" to user.uid
+            )
+          ).await()
+        } else {
+          val payload = hashMapOf<String, Any>(
+            "id" to item.id.take(100),
+            "cafeId" to cafeId,
+            "userId" to user.uid,
+            "name" to item.name.take(150),
+            "category" to item.category.take(100),
+            "price" to item.price.coerceAtLeast(0.0),
+            "description" to item.description.take(500),
+            "isAvailable" to item.isAvailable,
+            "imageRes" to item.imageRes.take(120),
+            "costPrice" to item.costPrice.coerceAtLeast(0.0),
+            "stockQuantity" to item.stockQuantity.coerceAtLeast(0),
+            "trackStock" to false,
+            "lowStockThreshold" to item.lowStockThreshold.coerceAtLeast(0),
+            "updatedAtMs" to ts,
+            "updatedAt" to FieldValue.serverTimestamp()
+          )
+          docRef.set(payload, SetOptions.merge()).await()
+        }
+        _lastSyncedTime.value = System.currentTimeMillis()
+        onResult?.invoke(true, null)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_MENU_ITEMS/${item.id}")
+        onResult?.invoke(false, e.message ?: "Cloud menu sync failed")
+      }
+    }
+  }
+
+  fun deleteMenuItemFromFirestore(itemId: String) {
+    val user = auth.currentUser ?: return
+    scope.launch {
+      try {
+        val ctx = fetchCurrentUserCloudContext(user.uid)
+        val cafeId = resolveEffectiveCafeId(ctx)
+        if (!isValidCafeCode(cafeId)) return@launch
+        val docId = menuItemDocId(cafeId, itemId)
+        db.collection(COLLECTION_MENU_ITEMS).document(docId).delete().await()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.DELETE, "$COLLECTION_MENU_ITEMS/$itemId")
+      }
+    }
+  }
+
+  fun syncInventoryItem(
+    item: InventoryItem,
+    isStockOnlyUpdate: Boolean = false,
+    onResult: ((Boolean, String?) -> Unit)? = null
+  ) {
+    val user = auth.currentUser ?: run {
+      onResult?.invoke(false, "Not signed in to cloud")
+      return
+    }
+    scope.launch {
+      try {
+        val ctx = fetchCurrentUserCloudContext(user.uid)
+        val cafeId = resolveEffectiveCafeId(ctx)
+        if (!isValidCafeCode(cafeId)) {
+          onResult?.invoke(false, "Cafe workspace not resolved")
+          return@launch
+        }
+        val docId = inventoryDocId(cafeId, item.itemName)
+        val docRef = db.collection(COLLECTION_INVENTORY).document(docId)
+        val ts = if (item.updatedAt > 0L) item.updatedAt else System.currentTimeMillis()
+        if (isStockOnlyUpdate && ctx?.isManager != true) {
+          docRef.update(
+            mapOf(
+              "currentStock" to item.currentStock.coerceAtLeast(0.0),
+              "updatedAtMs" to ts,
+              "updatedAt" to FieldValue.serverTimestamp(),
+              "userId" to user.uid
+            )
+          ).await()
+        } else {
+          val payload = hashMapOf<String, Any>(
+            "docId" to docId,
+            "cafeId" to cafeId,
+            "userId" to user.uid,
+            "itemName" to item.itemName.trim().take(150),
+            "currentStock" to item.currentStock.coerceAtLeast(0.0),
+            "unitCost" to item.unitCost.coerceAtLeast(0.0),
+            "lowStockThreshold" to item.lowStockThreshold.coerceAtLeast(0.0),
+            "unit" to item.unit.trim().ifBlank { "units" }.take(40),
+            "updatedAtMs" to ts,
+            "updatedAt" to FieldValue.serverTimestamp()
+          )
+          docRef.set(payload, SetOptions.merge()).await()
+        }
+        _lastSyncedTime.value = System.currentTimeMillis()
+        onResult?.invoke(true, null)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_INVENTORY/${item.itemName}")
+        onResult?.invoke(false, e.message ?: "Cloud stock sync failed")
+      }
+    }
+  }
+
+  fun deleteInventoryItemFromFirestore(
+    itemName: String,
+    onResult: ((Boolean, String?) -> Unit)? = null
+  ) {
+    val user = auth.currentUser ?: run {
+      onResult?.invoke(false, "Not signed in to cloud")
+      return
+    }
+    scope.launch {
+      try {
+        val ctx = fetchCurrentUserCloudContext(user.uid)
+        val cafeId = resolveEffectiveCafeId(ctx)
+        if (!isValidCafeCode(cafeId)) {
+          onResult?.invoke(false, "Cafe workspace not resolved")
+          return@launch
+        }
+        val docId = inventoryDocId(cafeId, itemName)
+        db.collection(COLLECTION_INVENTORY).document(docId).delete().await()
+        onResult?.invoke(true, null)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.DELETE, "$COLLECTION_INVENTORY/$itemName")
+        onResult?.invoke(false, e.message ?: "Cloud stock delete failed")
+      }
+    }
   }
 
   fun currentFirebaseUid(): String? = auth.currentUser?.uid
@@ -1881,6 +2176,22 @@ class FirebaseSyncService(
     const val COLLECTION_BANK_DEPOSITS = "bank_deposits"
     const val COLLECTION_SERVEWARE_RECORDS = "serveware_records"
     const val COLLECTION_SHIFT_RECONCILIATIONS = "shift_reconciliations"
+    const val COLLECTION_MENU_ITEMS = "menu_items"
+    const val COLLECTION_INVENTORY = "inventory"
+
+    fun menuItemDocId(cafeId: String, itemId: String): String {
+      val cleanCafe = normalizeCafeCode(cafeId)
+      val cleanItem = itemId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(50)
+      return "${cleanCafe}__${cleanItem}"
+    }
+
+    fun inventoryDocId(cafeId: String, itemName: String): String {
+      val cleanCafe = normalizeCafeCode(cafeId)
+      val normalized = itemName.trim().lowercase()
+      val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8))
+      val hex = digest.joinToString("") { "%02x".format(it) }.take(24)
+      return "${cleanCafe}__inv_$hex"
+    }
 
     internal fun parseJwtClaims(idToken: String?): JSONObject? {
       if (idToken.isNullOrBlank()) return null

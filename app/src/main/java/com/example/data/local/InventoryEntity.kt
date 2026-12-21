@@ -10,7 +10,8 @@ data class InventoryEntity(
   val current_stock: Double,
   val unit_cost: Double,
   val low_stock_threshold: Double,
-  val unit: String = "units"
+  val unit: String = "units",
+  val updated_at: Long = 0L
 ) {
   fun toDomain(): InventoryItem {
     return InventoryItem(
@@ -18,7 +19,8 @@ data class InventoryEntity(
       currentStock = current_stock,
       unitCost = unit_cost,
       lowStockThreshold = low_stock_threshold,
-      unit = unit
+      unit = unit,
+      updatedAt = updated_at
     )
   }
 
@@ -29,7 +31,8 @@ data class InventoryEntity(
         current_stock = item.currentStock,
         unit_cost = item.unitCost,
         low_stock_threshold = item.lowStockThreshold,
-        unit = item.unit
+        unit = item.unit,
+        updated_at = item.updatedAt
       )
     }
   }

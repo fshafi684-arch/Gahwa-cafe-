@@ -17,14 +17,17 @@ interface InventoryDao {
   @Query("SELECT * FROM inventory WHERE item_name = :name LIMIT 1")
   suspend fun getInventoryItem(name: String): InventoryEntity?
 
+  @Query("SELECT * FROM inventory WHERE LOWER(TRIM(item_name)) = LOWER(TRIM(:name)) LIMIT 1")
+  suspend fun getInventoryItemIgnoreCase(name: String): InventoryEntity?
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertOrUpdate(item: InventoryEntity)
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertAll(items: List<InventoryEntity>)
 
-  @Query("UPDATE inventory SET current_stock = :newStock WHERE item_name = :name")
-  suspend fun updateStock(name: String, newStock: Double)
+  @Query("UPDATE inventory SET current_stock = :newStock, updated_at = :updatedAt WHERE item_name = :name")
+  suspend fun updateStock(name: String, newStock: Double, updatedAt: Long = System.currentTimeMillis())
 
   @Query("DELETE FROM inventory WHERE item_name = :name")
   suspend fun delete(name: String)

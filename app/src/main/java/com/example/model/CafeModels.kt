@@ -240,7 +240,8 @@ data class InventoryItem(
   val currentStock: Double,
   val unitCost: Double,
   val lowStockThreshold: Double,
-  val unit: String = "units"
+  val unit: String = "units",
+  val updatedAt: Long = 0L
 ) {
   val isLowStock: Boolean get() = currentStock <= lowStockThreshold && currentStock > 0.0
   val isOutOfStock: Boolean get() = currentStock <= 0.0
@@ -278,6 +279,14 @@ sealed class OrderPlacementResult {
   data class Error(val message: String) : OrderPlacementResult()
 }
 
+fun parseSafeStockNumber(raw: String): Double? {
+  val normalized = raw.trim().replace(',', '.')
+  if (normalized.isEmpty()) return null
+  val parsed = normalized.toDoubleOrNull() ?: return null
+  if (!parsed.isFinite() || parsed < 0.0) return null
+  return parsed
+}
+
 data class MenuItem(
   val id: String,
   val name: String,
@@ -288,8 +297,9 @@ data class MenuItem(
   val imageRes: String = "",
   val costPrice: Double = price * 0.45,
   val stockQuantity: Int = 50,
-  val trackStock: Boolean = true,
-  val lowStockThreshold: Int = 10
+  val trackStock: Boolean = false,
+  val lowStockThreshold: Int = 10,
+  val updatedAt: Long = 0L
 ) {
   val unitProfit: Double get() = (price - costPrice).coerceAtLeast(0.0)
   val profitMarginPercent: Double get() = if (price > 0) ((price - costPrice) / price) * 100.0 else 0.0

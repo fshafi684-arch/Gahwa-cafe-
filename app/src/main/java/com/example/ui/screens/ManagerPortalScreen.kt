@@ -84,7 +84,10 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.platform.LocalContext
+import android.net.Uri
+import android.provider.Settings
 import com.example.util.CafeNotificationHelper
+import com.example.util.CafeNotificationScheduler
 import com.example.util.PdfReportExporter
 import com.example.util.ReportPeriod
 import java.text.SimpleDateFormat
@@ -208,7 +211,10 @@ fun ManagerPortalScreen(
   var showExportPdfDialog by remember { mutableStateOf(false) }
   val activeLowStockAlerts by viewModel.activeLowStockAlerts.collectAsState()
   val registeredAccounts by viewModel.registeredAccounts.collectAsState()
+  val shiftReconciliations by viewModel.shiftReconciliations.collectAsState()
   var showNotificationsDialog by remember { mutableStateOf(false) }
+  var hasNotifPermission by remember { mutableStateOf(CafeNotificationHelper.hasNotificationPermission(context)) }
+  var bgAlertsEnabled by remember { mutableStateOf(CafeNotificationHelper.isBackgroundAlertsEnabled(context)) }
   var lastNotifiedSignature by remember { mutableStateOf<String?>(null) }
   var editingItem by remember { mutableStateOf<MenuItem?>(null) }
   var waiterToRecognize by remember { mutableStateOf<WaiterProfile?>(null) }
@@ -222,22 +228,40 @@ fun ManagerPortalScreen(
       !isMgr && !acc.isApproved
     }
   }
+  val pendingEodRecons = remember(shiftReconciliations) {
+    shiftReconciliations.values.filter { it.isSubmitted && !it.cashierVerified }
+  }
   val totalNotificationsCount =
-    activeLowStockAlerts.size + pendingApprovalAccounts.size
+    activeLowStockAlerts.size + pendingApprovalAccounts.size + pendingEodRecons.size
 
   val notificationPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission()
   ) { isGranted ->
-    if (isGranted && activeLowStockAlerts.isNotEmpty()) {
-      CafeNotificationHelper.notifyLowStock(context, activeLowStockAlerts)
+    hasNotifPermission = isGranted && CafeNotificationHelper.hasNotificationPermission(context)
+    if (hasNotifPermission) {
+      CafeNotificationScheduler.schedulePeriodicChecks(context)
+      if (activeLowStockAlerts.isNotEmpty()) {
+        CafeNotificationHelper.notifyLowStock(context, activeLowStockAlerts, force = true)
+      }
+      if (pendingApprovalAccounts.isNotEmpty()) {
+        CafeNotificationHelper.notifyPendingApprovals(context, pendingApprovalAccounts.map { it.fullName }, force = true)
+      }
+      if (pendingEodRecons.isNotEmpty()) {
+        CafeNotificationHelper.notifyPendingEodSubmissions(
+          context = context,
+          waiterNames = pendingEodRecons.map { "${it.waiterName} (${it.dateLabel})" },
+          targetPortal = "MANAGER",
+          force = true
+        )
+      }
     }
   }
 
   LaunchedEffect(Unit) {
     CafeNotificationHelper.ensureChannels(context)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-      !CafeNotificationHelper.hasNotificationPermission(context)
-    ) {
+    CafeNotificationScheduler.schedulePeriodicChecks(context)
+    hasNotifPermission = CafeNotificationHelper.hasNotificationPermission(context)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
       notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
     viewModel.realtimeLowStockAlerts.collect { alert ->
@@ -258,8 +282,20 @@ fun ManagerPortalScreen(
     }
   }
 
+  LaunchedEffect(pendingApprovalAccounts) {
+    CafeNotificationHelper.notifyPendingApprovals(context, pendingApprovalAccounts.map { it.fullName })
+  }
+
+  LaunchedEffect(pendingEodRecons) {
+    CafeNotificationHelper.notifyPendingEodSubmissions(
+      context = context,
+      waiterNames = pendingEodRecons.map { "${it.waiterName} (${it.dateLabel})" },
+      targetPortal = "MANAGER"
+    )
+  }
+
   val activeOrdersCount = orders.count { it.status != OrderStatus.SERVED }
-  val lowOrOutCount = menuItems.count { it.isLowStock || it.isOutOfStock }
+  val lowOrOutCount = activeLowStockAlerts.size
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
   val handleBack: () -> Unit = {
@@ -804,6 +840,38 @@ fun ManagerPortalScreen(
     ManagerNotificationsDialog(
       alerts = activeLowStockAlerts,
       pendingApprovalAccounts = pendingApprovalAccounts,
+      hasNotifPermission = hasNotifPermission,
+      bgAlertsEnabled = bgAlertsEnabled,
+      onToggleBgAlerts = { enabled ->
+        bgAlertsEnabled = enabled
+        CafeNotificationHelper.setBackgroundAlertsEnabled(context, enabled)
+      },
+      onRequestPermission = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !CafeNotificationHelper.hasNotificationPermission(context)) {
+          val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+          }
+          try {
+            context.startActivity(intent)
+          } catch (_: Exception) {
+            context.startActivity(
+              Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+            )
+          }
+        } else {
+          hasNotifPermission = CafeNotificationHelper.hasNotificationPermission(context)
+        }
+      },
+      onTestNotification = {
+        val sent = CafeNotificationHelper.notifyTestAlert(context)
+        hasNotifPermission = CafeNotificationHelper.hasNotificationPermission(context)
+        scope.launch {
+          snackbarHostState.showSnackbar(
+            if (sent) "Test notification sent • የሙከራ ማሳወቂያ ተልኳል!"
+            else "Enable notifications in Android Settings first."
+          )
+        }
+      },
       onDismiss = { showNotificationsDialog = false },
       onRestockClick = {
         showNotificationsDialog = false
@@ -4554,6 +4622,11 @@ private fun ExportPdfReportDialog(
 private fun ManagerNotificationsDialog(
   alerts: List<LowStockAlert>,
   pendingApprovalAccounts: List<RegisteredStaffAccount>,
+  hasNotifPermission: Boolean,
+  bgAlertsEnabled: Boolean,
+  onToggleBgAlerts: (Boolean) -> Unit,
+  onRequestPermission: () -> Unit,
+  onTestNotification: () -> Unit,
   onDismiss: () -> Unit,
   onRestockClick: () -> Unit,
   onDismissAlert: (String) -> Unit,
@@ -4616,6 +4689,85 @@ private fun ManagerNotificationsDialog(
       }
     },
     text = {
+      Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
+        Card(
+          shape = RoundedCornerShape(12.dp),
+          colors = CardDefaults.cardColors(
+            containerColor = if (hasNotifPermission && bgAlertsEnabled) Color(0xFFF0FDF4) else Color(0xFFFFFBEB)
+          ),
+          border = BorderStroke(
+            1.dp,
+            if (hasNotifPermission && bgAlertsEnabled) Color(0xFF86EFAC) else Color(0xFFFCD34D)
+          ),
+          modifier = Modifier.fillMaxWidth()
+        ) {
+          Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = "Background Alerts (መተግበሪያ ሲዘጋ)",
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = HbDarkRoast
+                )
+                Text(
+                  text = if (!hasNotifPermission) {
+                    "Permission off — tap Settings to allow alerts"
+                  } else if (bgAlertsEnabled) {
+                    "Checks stock, approvals & EOD every 15 min"
+                  } else {
+                    "Paused while app is closed"
+                  },
+                  fontSize = 10.5.sp,
+                  color = GahwaTextSecondary
+                )
+              }
+              Switch(
+                checked = bgAlertsEnabled,
+                onCheckedChange = onToggleBgAlerts,
+                modifier = Modifier.testTag("background_alerts_switch")
+              )
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              if (!hasNotifPermission) {
+                OutlinedButton(
+                  onClick = onRequestPermission,
+                  shape = RoundedCornerShape(8.dp),
+                  modifier = Modifier
+                    .height(48.dp)
+                    .weight(1f)
+                    .testTag("enable_notifications_settings_btn")
+                ) {
+                  Text("Settings", fontSize = 11.5.sp, color = HbCaramel, fontWeight = FontWeight.Bold)
+                }
+              }
+              OutlinedButton(
+                onClick = onTestNotification,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                  .height(48.dp)
+                  .weight(1f)
+                  .testTag("test_notification_btn")
+              ) {
+                Text("Test Alert", fontSize = 11.5.sp, color = HbDarkRoast, fontWeight = FontWeight.Bold)
+              }
+            }
+          }
+        }
+
       if (!hasAnyNotifications) {
         Column(
           modifier = Modifier
@@ -4818,6 +4970,7 @@ private fun ManagerNotificationsDialog(
             }
           }
         }
+      }
       }
     },
     confirmButton = {

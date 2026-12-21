@@ -64,6 +64,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -83,9 +84,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.CafeOrder
+import com.example.model.InventoryItem
 import com.example.model.MenuItem
 import com.example.model.MenuItemStockProfit
 import com.example.model.ProfitSummary
+import com.example.model.RecipeItem
+import com.example.model.parseSafeStockNumber
 import com.example.ui.CafeViewModel
 import com.example.ui.theme.AdaptiveContainer
 import com.example.ui.theme.GahwaCardBg
@@ -118,8 +122,20 @@ fun StockAndProfitTabContent(
   var selectedStockFilter by remember { mutableStateOf("All") } // "All", "LOW", "OUT", "IN"
   var editingStockItem by remember { mutableStateOf<MenuItem?>(null) }
 
-  // Dynamically calculate profit metrics & stock profits
-  val profitSummary = remember(menuItems, orders) {
+  val inventory by viewModel.inventory.collectAsState()
+  val recipes by viewModel.recipes.collectAsState()
+  val inventorySyncError by viewModel.inventorySyncError.collectAsState()
+  val pendingInventorySyncCount by viewModel.pendingInventorySyncCount.collectAsState()
+
+  val invByKey = remember(inventory) {
+    inventory.associateBy { it.itemName.trim().lowercase() }
+  }
+  val recipesByMenuId = remember(recipes) {
+    recipes.groupBy { it.menuItemId }
+  }
+
+  // Dynamically calculate profit metrics & stock profits (KPIs strictly from Inventory Table)
+  val profitSummary = remember(menuItems, orders, inventory) {
     viewModel.getProfitSummary()
   }
 
@@ -127,8 +143,23 @@ fun StockAndProfitTabContent(
     viewModel.getMenuItemStockProfits()
   }
 
+  // Helper computing linked Inventory status for a menu item
+  val linkedStatusById = remember(menuItems, recipesByMenuId, invByKey) {
+    menuItems.associate { item ->
+      val linked = recipesByMenuId[item.id].orEmpty().mapNotNull { rec ->
+        invByKey[rec.inventoryItemName.trim().lowercase()]
+      }
+      val status = when {
+        linked.any { it.isOutOfStock } -> "OUT"
+        linked.any { it.isLowStock } -> "LOW"
+        else -> "IN"
+      }
+      item.id to Pair(status, linked)
+    }
+  }
+
   // Filter items
-  val filteredItems = remember(stockProfitList, searchQuery, selectedCategory, selectedStockFilter) {
+  val filteredItems = remember(stockProfitList, searchQuery, selectedCategory, selectedStockFilter, linkedStatusById) {
     stockProfitList.filter { stockProfit ->
       val item = stockProfit.item
       val matchesSearch = searchQuery.isBlank() ||
@@ -138,10 +169,11 @@ fun StockAndProfitTabContent(
 
       val matchesCategory = selectedCategory == "ሁሉም (All)" || item.category == selectedCategory
 
+      val linkedStatus = linkedStatusById[item.id]?.first ?: "IN"
       val matchesStock = when (selectedStockFilter) {
-        "LOW" -> item.isLowStock
-        "OUT" -> item.isOutOfStock
-        "IN" -> item.trackStock && !item.isLowStock && !item.isOutOfStock
+        "LOW" -> linkedStatus == "LOW"
+        "OUT" -> !item.isAvailable || linkedStatus == "OUT"
+        "IN" -> item.isAvailable && linkedStatus == "IN"
         else -> true
       }
 
@@ -251,6 +283,40 @@ fun StockAndProfitTabContent(
           verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
     // 1. Header Banner & Quick Insights
+    if (inventorySyncError != null || pendingInventorySyncCount > 0) {
+      item {
+        Card(
+          shape = RoundedCornerShape(14.dp),
+          colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7)),
+          border = BorderStroke(1.dp, Color(0xFFF59E0B)),
+          modifier = Modifier.fillMaxWidth().testTag("stock_sync_warning_banner")
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = if (pendingInventorySyncCount > 0) "ክላውድ ማመሳሰል በመጠበቅ ላይ ($pendingInventorySyncCount እቃዎች)" else "የክላውድ ማስጠንቀቂያ",
+                color = Color(0xFF92400E),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+              )
+              Text(
+                text = inventorySyncError ?: "በስልኩ የተቀመጠው ለውጥ ኢንተርኔት ሲመለስ በራስ-ሰር ይመሳሰላል።",
+                color = Color(0xFF92400E),
+                fontSize = 11.sp
+              )
+            }
+            TextButton(onClick = { viewModel.retryPendingInventorySyncs() }) {
+              Text("ድገም", color = Color(0xFF92400E), fontWeight = FontWeight.Bold)
+            }
+          }
+        }
+      }
+    }
+
     item {
       StockProfitHeaderBanner(
         profitSummary = profitSummary,
@@ -427,18 +493,16 @@ fun StockAndProfitTabContent(
           horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
           rowItems.forEach { stockProfit ->
+            val linkedPair = linkedStatusById[stockProfit.item.id]
             MenuItemStockCard(
               stockProfit = stockProfit,
-              onQuickRestock = { addQty ->
-                viewModel.restockMenuItem(stockProfit.item.id, addQty)
-                scope.launch {
-                  snackbarHostState.showSnackbar("የ${stockProfit.item.name} ክምችት +$addQty ተጨምሯል!")
-                }
-              },
+              linkedIngredients = linkedPair?.second.orEmpty(),
+              linkedStatus = linkedPair?.first ?: "IN",
+              onOpenStockTable = { selectedSubTab = 1 },
               onToggleAvailability = {
                 viewModel.toggleMenuItemAvailability(stockProfit.item.id)
               },
-              onEditStock = {
+              onEditCost = {
                 editingStockItem = stockProfit.item
               },
               modifier = Modifier
@@ -453,18 +517,16 @@ fun StockAndProfitTabContent(
       }
     } else {
       items(filteredItems, key = { it.item.id }) { stockProfit ->
+        val linkedPair = linkedStatusById[stockProfit.item.id]
         MenuItemStockCard(
           stockProfit = stockProfit,
-          onQuickRestock = { addQty ->
-            viewModel.restockMenuItem(stockProfit.item.id, addQty)
-            scope.launch {
-              snackbarHostState.showSnackbar("የ${stockProfit.item.name} ክምችት +$addQty ተጨምሯል!")
-            }
-          },
+          linkedIngredients = linkedPair?.second.orEmpty(),
+          linkedStatus = linkedPair?.first ?: "IN",
+          onOpenStockTable = { selectedSubTab = 1 },
           onToggleAvailability = {
             viewModel.toggleMenuItemAvailability(stockProfit.item.id)
           },
-          onEditStock = {
+          onEditCost = {
             editingStockItem = stockProfit.item
           }
         )
@@ -520,22 +582,23 @@ fun StockAndProfitTabContent(
   }
 }
 
-  // Stock & Cost Management Dialog
+  // Cost & Availability Dialog (Stock counts are managed exclusively in Inventory Table)
   editingStockItem?.let { targetItem ->
     ManageStockAndCostDialog(
       item = targetItem,
       onDismiss = { editingStockItem = null },
-      onSave = { newStock, newCost, trackStock, threshold ->
-        viewModel.updateMenuItemStockDetails(
-          itemId = targetItem.id,
-          stockQuantity = newStock,
-          costPrice = newCost,
-          trackStock = trackStock,
-          lowStockThreshold = threshold
-        )
+      onOpenStockTable = {
+        editingStockItem = null
+        selectedSubTab = 1
+      },
+      onSave = { newCost, available ->
+        viewModel.updateMenuItemCost(targetItem.id, newCost)
+        if (available != targetItem.isAvailable) {
+          viewModel.toggleMenuItemAvailability(targetItem.id)
+        }
         editingStockItem = null
         scope.launch {
-          snackbarHostState.showSnackbar("የ${targetItem.name} ክምችትና ወጪ በተሳካ ሁኔታ ተስተካክሏል!")
+          snackbarHostState.showSnackbar("የ${targetItem.name} ወጪና አቅርቦት ተስተካክሏል!")
         }
       }
     )
@@ -610,12 +673,12 @@ private fun StockProfitHeaderBanner(
         )
         QuickStatMiniBadge(
           label = "ዝቅተኛ ክምችት",
-          value = "${profitSummary.lowStockCount} ሜኑ",
+          value = "${profitSummary.lowStockCount} ዕቃ",
           color = if (profitSummary.lowStockCount > 0) Color(0xFFFBBF24) else Color(0xFF4ADE80)
         )
         QuickStatMiniBadge(
           label = "ያለቀ ክምችት",
-          value = "${profitSummary.outOfStockCount} ሜኑ",
+          value = "${profitSummary.outOfStockCount} ዕቃ",
           color = if (profitSummary.outOfStockCount > 0) Color(0xFFF87171) else Color(0xFF4ADE80)
         )
       }
@@ -857,9 +920,11 @@ private fun FinancialMetricsGrid(
 @Composable
 private fun MenuItemStockCard(
   stockProfit: MenuItemStockProfit,
-  onQuickRestock: (Int) -> Unit,
+  linkedIngredients: List<InventoryItem>,
+  linkedStatus: String,
+  onOpenStockTable: () -> Unit,
   onToggleAvailability: () -> Unit,
-  onEditStock: () -> Unit,
+  onEditCost: () -> Unit,
   modifier: Modifier = Modifier
 ) {
   val item = stockProfit.item
@@ -871,12 +936,13 @@ private fun MenuItemStockCard(
     else -> Icons.Default.Restaurant
   }
 
-  // Stock status styling
+  // Availability / linked Inventory Table status styling (no competing menu counter)
   val (statusLabel, statusBg, statusTextColor) = when {
-    !item.trackStock -> Triple("ክምችት አይቆጠርም", Color(0xFFF3F4F6), Color(0xFF4B5563))
-    item.isOutOfStock -> Triple("❌ ክምችት አልቋል (0)", Color(0xFFFEE2E2), Color(0xFFDC2626))
-    item.isLowStock -> Triple("⚠️ አነስተኛ (${item.stockQuantity} ቀርቷል)", Color(0xFFFEF3C7), Color(0xFFD97706))
-    else -> Triple("✅ በቂ ክምችት (${item.stockQuantity} አለ)", Color(0xFFDCFCE7), Color(0xFF15803D))
+    !item.isAvailable -> Triple("⏸ አይገኝም (Paused)", Color(0xFFFEE2E2), Color(0xFFDC2626))
+    linkedIngredients.isEmpty() -> Triple("📋 ማዘዣ ብቻ (Catalog)", Color(0xFFF3F4F6), Color(0xFF4B5563))
+    linkedStatus == "OUT" -> Triple("❌ ግብዓት አልቋል", Color(0xFFFEE2E2), Color(0xFFDC2626))
+    linkedStatus == "LOW" -> Triple("⚠️ ግብዓት ዝቅተኛ", Color(0xFFFEF3C7), Color(0xFFD97706))
+    else -> Triple("✅ በቂ ክምችት አለ", Color(0xFFDCFCE7), Color(0xFF15803D))
   }
 
   Card(
@@ -884,7 +950,7 @@ private fun MenuItemStockCard(
     colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
     border = BorderStroke(
       1.dp,
-      if (item.isOutOfStock) Color(0xFFFCA5A5) else if (item.isLowStock) Color(0xFFFCD34D) else GahwaSolidCardBorder
+      if (!item.isAvailable || linkedStatus == "OUT") Color(0xFFFCA5A5) else if (linkedStatus == "LOW") Color(0xFFFCD34D) else GahwaSolidCardBorder
     ),
     modifier = modifier
       .fillMaxWidth()
@@ -895,7 +961,7 @@ private fun MenuItemStockCard(
         .fillMaxWidth()
         .padding(16.dp)
     ) {
-      // Top Row: Icon, Title & Category, Status Badge & Availability Switch
+      // Top Row: Icon, Title & Category, Status Badge
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -953,45 +1019,21 @@ private fun MenuItemStockCard(
         }
       }
 
-      Spacer(modifier = Modifier.height(12.dp))
-
-      // Stock Level Visual Progress Bar (if tracked)
-      if (item.trackStock) {
-        val normalCapacity = (item.lowStockThreshold * 3).coerceAtLeast(50)
-        val progressFraction = (item.stockQuantity.toFloat() / normalCapacity).coerceIn(0f, 1f)
-
-        Column {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-          ) {
-            Text(
-              text = "የክምችት መጠን: ${item.stockQuantity} እቃዎች ቀርተዋል",
-              color = GahwaTextMuted,
-              fontSize = 11.sp
-            )
-            Text(
-              text = "ማንቂያ: <= ${item.lowStockThreshold}",
-              color = GahwaTextMuted,
-              fontSize = 11.sp
-            )
-          }
-
-          Spacer(modifier = Modifier.height(4.dp))
-
-          LinearProgressIndicator(
-            progress = { progressFraction },
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(6.dp)
-              .clip(RoundedCornerShape(3.dp)),
-            color = if (item.isOutOfStock) Color(0xFFEF4444) else if (item.isLowStock) Color(0xFFF59E0B) else Color(0xFF10B981),
-            trackColor = Color(0xFFE5D5C5)
-          )
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
+      if (linkedIngredients.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+          text = "የተገናኙ ክምችቶች: " + linkedIngredients.joinToString(" • ") { inv ->
+            val stockText = if (inv.currentStock % 1.0 == 0.0) inv.currentStock.toInt().toString() else String.format(java.util.Locale.US, "%.1f", inv.currentStock)
+            "${inv.itemName}: $stockText ${inv.unit}"
+          },
+          color = GahwaTextMuted,
+          fontSize = 11.sp,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis
+        )
       }
+
+      Spacer(modifier = Modifier.height(12.dp))
 
       // Financial Matrix Container (Cost, Price, Profit per unit, and Total Realized Profit)
       Box(
@@ -1054,38 +1096,42 @@ private fun MenuItemStockCard(
 
       Spacer(modifier = Modifier.height(12.dp))
 
-      // Bottom Row: Quick Restock Chips & Detailed Edit Button
+      // Bottom Row: Open Stock Table Shortcut & Cost/Availability Edit Button
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
       ) {
-        // Quick Restock Buttons
-        Row(
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalAlignment = Alignment.CenterVertically
+        OutlinedButton(
+          onClick = onOpenStockTable,
+          shape = RoundedCornerShape(10.dp),
+          border = BorderStroke(1.dp, GahwaSolidCardBorder),
+          modifier = Modifier.testTag("open_stock_table_${item.id}")
         ) {
-          Text(text = "ፈጣን ጭማሪ:", color = GahwaTextMuted, fontSize = 11.sp)
-          QuickAddChip(label = "+10", onClick = { onQuickRestock(10) })
-          QuickAddChip(label = "+25", onClick = { onQuickRestock(25) })
-          QuickAddChip(label = "+50", onClick = { onQuickRestock(50) })
+          Icon(Icons.Default.Inventory, contentDescription = null, tint = HbDarkRoast, modifier = Modifier.size(14.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = if (linkedIngredients.isNotEmpty()) "ክምችት አስተካክል" else "የጥሬ ዕቃ ሰንጠረዥ",
+            color = HbDarkRoast,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold
+          )
         }
 
-        // Manage Button
+        // Manage Cost & Availability Button
         Button(
-          onClick = onEditStock,
+          onClick = onEditCost,
           colors = ButtonDefaults.buttonColors(
             containerColor = HbCaramel,
             contentColor = HbFrothWhite
           ),
           shape = RoundedCornerShape(10.dp),
-          contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
           modifier = Modifier.testTag("manage_stock_${item.id}")
         ) {
           Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Edit, contentDescription = "Edit", modifier = Modifier.size(14.dp))
+            Icon(Icons.Default.Edit, contentDescription = "Edit cost", modifier = Modifier.size(14.dp))
             Spacer(modifier = Modifier.width(4.dp))
-            Text(text = "አስተካክል", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text(text = "ወጪ / አቅርቦት", fontSize = 12.sp, fontWeight = FontWeight.Bold)
           }
         }
       }
@@ -1154,20 +1200,22 @@ private fun StockFilterChip(
 }
 
 // -------------------------------------------------------------
-// Manage Stock and Cost Price Dialog
+// Manage Unit Cost & Manual Availability Dialog
+// (Stock counts are edited exclusively in the Inventory Table)
 // -------------------------------------------------------------
 @Composable
 private fun ManageStockAndCostDialog(
   item: MenuItem,
   onDismiss: () -> Unit,
-  onSave: (newStock: Int, newCost: Double, trackStock: Boolean, threshold: Int) -> Unit
+  onOpenStockTable: () -> Unit,
+  onSave: (newCost: Double, isAvailable: Boolean) -> Unit
 ) {
-  var stockQty by remember { mutableIntStateOf(item.stockQuantity) }
-  var costPriceStr by remember { mutableStateOf("${item.costPrice.toInt()}") }
-  var trackStock by remember { mutableStateOf(item.trackStock) }
-  var thresholdStr by remember { mutableStateOf("${item.lowStockThreshold}") }
+  var costPriceStr by remember(item.id) { mutableStateOf(if (item.costPrice % 1.0 == 0.0) item.costPrice.toInt().toString() else item.costPrice.toString()) }
+  var isAvailable by remember(item.id) { mutableStateOf(item.isAvailable) }
+  var errorMessage by remember(item.id) { mutableStateOf<String?>(null) }
 
-  val costDouble = costPriceStr.toDoubleOrNull() ?: item.costPrice
+  val parsedCost = parseSafeStockNumber(costPriceStr)
+  val costDouble = parsedCost ?: item.costPrice
   val dynamicProfit = (item.price - costDouble).coerceAtLeast(0.0)
   val dynamicMargin = if (item.price > 0) (dynamicProfit / item.price) * 100.0 else 0.0
 
@@ -1193,7 +1241,7 @@ private fun ManageStockAndCostDialog(
         Spacer(modifier = Modifier.width(10.dp))
         Column {
           Text(
-            text = "ክምችትና ወጪ ማስተካከያ",
+            text = "ወጪና አቅርቦት ማስተካከያ",
             color = GahwaTextPrimary,
             fontSize = 17.sp,
             fontWeight = FontWeight.Bold
@@ -1209,206 +1257,143 @@ private fun ManageStockAndCostDialog(
     },
     text = {
       ProvideSafeTextToolbar {
-      Column(
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier
-          .fillMaxWidth()
-          .verticalScroll(rememberScrollState())
-      ) {
-        // Stock Count with Incrementor
-        Card(
-          shape = RoundedCornerShape(12.dp),
-          colors = CardDefaults.cardColors(containerColor = HbWarmCream),
-          border = BorderStroke(1.dp, GahwaSolidCardBorder),
-          modifier = Modifier.fillMaxWidth()
+        Column(
+          verticalArrangement = Arrangement.spacedBy(14.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
         ) {
-          Column(modifier = Modifier.padding(12.dp)) {
-            Text(
-              text = "የአሁን የክምችት ብዛት (Stock Quantity):",
-              color = GahwaTextPrimary,
-              fontSize = 12.sp,
-              fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.height(8.dp))
+          // Info note directing stock edits to the Inventory Table
+          Card(
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(containerColor = HbWarmCream),
+            border = BorderStroke(1.dp, GahwaSolidCardBorder),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text(
+                text = "የክምችት ብዛት (Stock) የሚስተካከለው በጥሬ ዕቃ ክምችት ሰንጠረዥ ውስጥ ብቻ ነው።",
+                color = HbDarkRoast,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+              )
+              TextButton(onClick = onOpenStockTable) {
+                Text("ወደ የጥሬ ዕቃ ክምችት ሂድ", color = HbCaramel, fontWeight = FontWeight.Bold)
+              }
+            }
+          }
+
+          // Unit Cost Price Input (ወጪ)
+          OutlinedTextField(
+            value = costPriceStr,
+            onValueChange = {
+              costPriceStr = it
+              errorMessage = null
+            },
+            label = { Text("የአንዱ እቃ ወጪ በብር (Cost Price)") },
+            placeholder = { Text("ምሳሌ: 25.0") },
+            singleLine = true,
+            isError = errorMessage != null,
+            supportingText = errorMessage?.let { msg -> { Text(msg, color = Color(0xFFDC2626)) } },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            colors = OutlinedTextFieldDefaults.colors(
+              focusedTextColor = GahwaTextPrimary,
+              unfocusedTextColor = GahwaTextPrimary,
+              focusedBorderColor = HbCaramel,
+              unfocusedBorderColor = GahwaSolidCardBorder,
+              focusedContainerColor = HbFrothWhite,
+              unfocusedContainerColor = HbFrothWhite
+            ),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("dialog_cost_price_input")
+          )
+
+          // Profit Preview Box
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(10.dp))
+              .background(GahwaCardInnerBg)
+              .padding(10.dp)
+          ) {
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically
             ) {
-              IconButton(
-                onClick = { if (stockQty > 0) stockQty-- },
-                modifier = Modifier
-                  .size(36.dp)
-                  .clip(CircleShape)
-                  .background(HbFrothWhite)
-                  .border(1.dp, GahwaSolidCardBorder, CircleShape)
-              ) {
-                Icon(Icons.Default.Remove, contentDescription = "Decrease", tint = HbDarkRoast)
+              Column {
+                Text(
+                  text = "የመሸጫ ዋጋ: ${item.price.toInt()} ETB",
+                  color = GahwaTextPrimary,
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.Medium
+                )
+                Text(
+                  text = "የአንዱ ትርፍ: +${dynamicProfit.toInt()} ETB",
+                  color = Color(0xFF15803D),
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.Bold
+                )
               }
 
-              Text(
-                text = "$stockQty",
-                color = HbDarkRoast,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.ExtraBold
-              )
-
-              IconButton(
-                onClick = { stockQty++ },
+              Box(
                 modifier = Modifier
-                  .size(36.dp)
-                  .clip(CircleShape)
-                  .background(HbFrothWhite)
-                  .border(1.dp, GahwaSolidCardBorder, CircleShape)
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(Color(0xFFDCFCE7))
+                  .padding(horizontal = 8.dp, vertical = 4.dp)
               ) {
-                Icon(Icons.Default.Add, contentDescription = "Increase", tint = HbDarkRoast)
-              }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Quick add buttons (+5, +10, +25, +50, +100)
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-              listOf(5, 10, 25, 50, 100).forEach { add ->
-                Box(
-                  modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(HbFrothWhite)
-                    .border(1.dp, GahwaSolidCardBorder, RoundedCornerShape(6.dp))
-                    .clickable { stockQty += add }
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                  Text(text = "+$add", color = HbCaramel, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
+                Text(
+                  text = "${dynamicMargin.toInt()}% Margin",
+                  color = Color(0xFF15803D),
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.Bold
+                )
               }
             }
           }
-        }
 
-        // Unit Cost Price Input (ወጪ)
-        OutlinedTextField(
-          value = costPriceStr,
-          onValueChange = { costPriceStr = it },
-          label = { Text("የአንዱ እቃ ወጪ በብር (Cost Price)") },
-          placeholder = { Text("ምሳሌ: 25.0") },
-          singleLine = true,
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-          colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = GahwaTextPrimary,
-            unfocusedTextColor = GahwaTextPrimary,
-            focusedBorderColor = HbCaramel,
-            unfocusedBorderColor = GahwaSolidCardBorder,
-            focusedContainerColor = HbFrothWhite,
-            unfocusedContainerColor = HbFrothWhite
-          ),
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("dialog_cost_price_input")
-        )
-
-        // Profit Preview Box
-        Box(
-          modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(GahwaCardInnerBg)
-            .padding(10.dp)
-        ) {
+          // Manual Availability Toggle
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
           ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = "የመሸጫ ዋጋ: ${item.price.toInt()} ETB",
+                text = "ለትዕዛዝ ይገኛል (Available on Menu)",
                 color = GahwaTextPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
               )
               Text(
-                text = "የአንዱ ትርፍ: +${dynamicProfit.toInt()} ETB",
-                color = Color(0xFF15803D),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
+                text = "አስተናጋጆች ይህንን ምግብ ማዘዝ እንዲችሉ",
+                color = GahwaTextMuted,
+                fontSize = 11.sp
               )
             }
 
-            Box(
-              modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFFDCFCE7))
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-              Text(
-                text = "${dynamicMargin.toInt()}% Margin",
-                color = Color(0xFF15803D),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
+            Switch(
+              checked = isAvailable,
+              onCheckedChange = { isAvailable = it },
+              colors = SwitchDefaults.colors(
+                checkedThumbColor = HbFrothWhite,
+                checkedTrackColor = HbCaramel
               )
-            }
-          }
-        }
-
-        // Low Stock Alert Threshold
-        OutlinedTextField(
-          value = thresholdStr,
-          onValueChange = { thresholdStr = it },
-          label = { Text("ዝቅተኛ ክምችት ማንቂያ መጠን (Alert Threshold)") },
-          singleLine = true,
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-          colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = GahwaTextPrimary,
-            unfocusedTextColor = GahwaTextPrimary,
-            focusedBorderColor = HbCaramel,
-            unfocusedBorderColor = GahwaSolidCardBorder,
-            focusedContainerColor = HbFrothWhite,
-            unfocusedContainerColor = HbFrothWhite
-          ),
-          modifier = Modifier.fillMaxWidth()
-        )
-
-        // Track Stock Switch
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Column {
-            Text(
-              text = "ክምችት ክትትል ይኑረው (Track Stock)",
-              color = GahwaTextPrimary,
-              fontSize = 13.sp,
-              fontWeight = FontWeight.Bold
-            )
-            Text(
-              text = "ትዕዛዝ ሲገባ በራስ-ሰር ይቀንሳል",
-              color = GahwaTextMuted,
-              fontSize = 11.sp
             )
           }
-
-          Switch(
-            checked = trackStock,
-            onCheckedChange = { trackStock = it },
-            colors = SwitchDefaults.colors(
-              checkedThumbColor = HbFrothWhite,
-              checkedTrackColor = HbCaramel
-            )
-          )
         }
-      }
       }
     },
     confirmButton = {
       Button(
         onClick = {
-          val finalCost = costPriceStr.toDoubleOrNull() ?: item.costPrice
-          val finalThreshold = thresholdStr.toIntOrNull() ?: item.lowStockThreshold
-          onSave(stockQty, finalCost, trackStock, finalThreshold)
+          val validCost = parseSafeStockNumber(costPriceStr)
+          if (validCost == null) {
+            errorMessage = "እባክዎ ትክክለኛ የወጪ ቁጥር ያስገቡ (Enter a valid non-negative cost)"
+          } else {
+            onSave(validCost, isAvailable)
+          }
         },
         colors = ButtonDefaults.buttonColors(containerColor = HbCaramel, contentColor = HbFrothWhite),
         modifier = Modifier.testTag("save_stock_settings_btn")

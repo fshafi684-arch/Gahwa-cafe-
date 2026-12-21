@@ -1308,6 +1308,99 @@ test("Cashier-only order deletion and unique single-use personal staff invites",
   );
 });
 
+test("menu_items and inventory: manager edits all, approved staff updates stock only, cross-cafe denied", async () => {
+  const MGR = "stock_mgr_uid";
+  const WAITER = "stock_waiter_uid";
+  const OTHER_MGR = "other_cafe_mgr_uid";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await seedCafeWorkspace(db, CAFE_A_ID, "Bole Gahwa", MGR);
+    await seedCafeWorkspace(db, CAFE_B_ID, "Piassa Gahwa", OTHER_MGR);
+    await db.collection("users").doc(MGR).set({
+      userId: MGR, cafeId: CAFE_A_ID, cafeName: "Bole Gahwa", fullName: "Manager",
+      email: "mgr@a.com", phone: "+251911000001", role: "Manager / ስራ አስኪያጅ",
+      isManager: true, approvalStatus: "approved", createdAt: pastTs(), updatedAt: pastTs(),
+    });
+    await db.collection("users").doc(WAITER).set({
+      userId: WAITER, cafeId: CAFE_A_ID, cafeName: "Bole Gahwa", fullName: "Waiter",
+      email: "w@a.com", phone: "+251911000002", role: "Waitstaff / አስተናጋጅ",
+      isManager: false, approvalStatus: "approved", createdAt: pastTs(), updatedAt: pastTs(),
+    });
+    await db.collection("users").doc(OTHER_MGR).set({
+      userId: OTHER_MGR, cafeId: CAFE_B_ID, cafeName: "Piassa Gahwa", fullName: "Other Mgr",
+      email: "mgr@b.com", phone: "+251911000003", role: "Manager / ስራ አስኪያጅ",
+      isManager: true, approvalStatus: "approved", createdAt: pastTs(), updatedAt: pastTs(),
+    });
+  });
+
+  const mgrDb = testEnv.authenticatedContext(MGR).firestore();
+  const waiterDb = testEnv.authenticatedContext(WAITER).firestore();
+  const otherMgrDb = testEnv.authenticatedContext(OTHER_MGR).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const menuDocId = `${CAFE_A_ID}__m1`;
+  const invDocId = `${CAFE_A_ID}__inv_0123456789abcdef01234567`;
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection("menu_items").doc(menuDocId).get());
+  await assertFails(unauthDb.collection("inventory").doc(invDocId).get());
+
+  // Waiter cannot create menu item or inventory item
+  await assertFails(
+    waiterDb.collection("menu_items").doc(menuDocId).set({
+      id: "m1", cafeId: CAFE_A_ID, userId: WAITER, name: "Coffee", category: "Hot",
+      price: 35, description: "Hot", isAvailable: true, imageRes: "", costPrice: 14,
+      stockQuantity: 80, trackStock: true, lowStockThreshold: 10, updatedAtMs: 1700000000000, updatedAt: pastTs(),
+    })
+  );
+
+  // Manager creates menu item and inventory item
+  await assertSucceeds(
+    mgrDb.collection("menu_items").doc(menuDocId).set({
+      id: "m1", cafeId: CAFE_A_ID, userId: MGR, name: "Coffee", category: "Hot",
+      price: 35, description: "Hot", isAvailable: true, imageRes: "", costPrice: 14,
+      stockQuantity: 80, trackStock: true, lowStockThreshold: 10, updatedAtMs: 1700000000000, updatedAt: pastTs(),
+    })
+  );
+  await assertSucceeds(
+    mgrDb.collection("inventory").doc(invDocId).set({
+      docId: invDocId, cafeId: CAFE_A_ID, userId: MGR, itemName: "Coffee Beans",
+      currentStock: 45, unitCost: 250, lowStockThreshold: 5, unit: "kg",
+      updatedAtMs: 1700000000000, updatedAt: pastTs(),
+    })
+  );
+
+  // Waiter can list cafe menu/inventory and update ONLY stock fields
+  await assertSucceeds(waiterDb.collection("menu_items").where("cafeId", "==", CAFE_A_ID).get());
+  await assertSucceeds(waiterDb.collection("inventory").where("cafeId", "==", CAFE_A_ID).get());
+  await assertSucceeds(
+    waiterDb.collection("menu_items").doc(menuDocId).update({
+      stockQuantity: 78, isAvailable: true, updatedAtMs: 1700000001000, updatedAt: pastTs(), userId: WAITER,
+    })
+  );
+  await assertSucceeds(
+    waiterDb.collection("inventory").doc(invDocId).update({
+      currentStock: 44.5, updatedAtMs: 1700000001000, updatedAt: pastTs(), userId: WAITER,
+    })
+  );
+
+  // Waiter cannot change price or cost
+  await assertFails(
+    waiterDb.collection("menu_items").doc(menuDocId).update({
+      price: 1, updatedAtMs: 1700000002000, updatedAt: pastTs(), userId: WAITER,
+    })
+  );
+  await assertFails(
+    waiterDb.collection("inventory").doc(invDocId).update({
+      unitCost: 1, updatedAtMs: 1700000002000, updatedAt: pastTs(), userId: WAITER,
+    })
+  );
+
+  // Other cafe manager cannot read, edit, or delete
+  await assertFails(otherMgrDb.collection("menu_items").doc(menuDocId).get());
+  await assertFails(otherMgrDb.collection("inventory").doc(invDocId).delete());
+});
+
 
 
 

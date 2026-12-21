@@ -673,5 +673,116 @@ service cloud.firestore {
         isApprovedManagerForCafe(existing().cafeId)
       );
     }
+
+    function isApprovedCafeStaff(targetCafeId) {
+      return isSameCafe(targetCafeId) && userDoc().approvalStatus == 'approved';
+    }
+
+    function isValidMenuItem(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 100 &&
+             isValidCafeId(data.cafeId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 150 &&
+             data.category is string && data.category.size() <= 100 &&
+             data.price is number && data.price >= 0 &&
+             data.description is string && data.description.size() <= 500 &&
+             data.isAvailable is bool &&
+             data.imageRes is string && data.imageRes.size() <= 120 &&
+             data.costPrice is number && data.costPrice >= 0 &&
+             data.stockQuantity is int && data.stockQuantity >= 0 &&
+             data.trackStock is bool &&
+             data.lowStockThreshold is int && data.lowStockThreshold >= 0 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidInventoryItem(data) {
+      return isValidId(data.docId) &&
+             isValidCafeId(data.cafeId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 150 &&
+             data.currentStock is number && data.currentStock >= 0 &&
+             data.unitCost is number && data.unitCost >= 0 &&
+             data.lowStockThreshold is number && data.lowStockThreshold >= 0 &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /menu_items/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && (
+        resource == null || isSameCafe(resource.data.cafeId)
+      );
+      allow list: if isSignedIn() && isSameCafe(resource.data.cafeId);
+      allow create: if isSignedIn() && isValidId(docId) &&
+        isValidMenuItem(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        isApprovedManagerForCafe(incoming().cafeId) &&
+        incoming().keys().hasAll([
+          'id', 'cafeId', 'userId', 'name', 'category', 'price', 'description',
+          'isAvailable', 'imageRes', 'costPrice', 'stockQuantity', 'trackStock',
+          'lowStockThreshold', 'updatedAtMs', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'id', 'cafeId', 'userId', 'name', 'category', 'price', 'description',
+          'isAvailable', 'imageRes', 'costPrice', 'stockQuantity', 'trackStock',
+          'lowStockThreshold', 'updatedAtMs', 'updatedAt'
+        ]);
+      allow update: if isSignedIn() && isValidId(docId) &&
+        isValidMenuItem(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().cafeId == existing().cafeId &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasOnly([
+          'id', 'cafeId', 'userId', 'name', 'category', 'price', 'description',
+          'isAvailable', 'imageRes', 'costPrice', 'stockQuantity', 'trackStock',
+          'lowStockThreshold', 'updatedAtMs', 'updatedAt'
+        ]) && (
+          isApprovedManagerForCafe(existing().cafeId) ||
+          (
+            isApprovedCafeStaff(existing().cafeId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'isAvailable', 'updatedAtMs', 'updatedAt', 'userId'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(docId) &&
+        isApprovedManagerForCafe(existing().cafeId);
+    }
+
+    match /inventory/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && (
+        resource == null || isSameCafe(resource.data.cafeId)
+      );
+      allow list: if isSignedIn() && isSameCafe(resource.data.cafeId);
+      allow create: if isSignedIn() && isValidId(docId) &&
+        isValidInventoryItem(incoming()) &&
+        incoming().docId == docId &&
+        incoming().userId == request.auth.uid &&
+        isApprovedManagerForCafe(incoming().cafeId) &&
+        incoming().keys().hasAll([
+          'docId', 'cafeId', 'userId', 'itemName', 'currentStock',
+          'unitCost', 'lowStockThreshold', 'unit', 'updatedAtMs', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'docId', 'cafeId', 'userId', 'itemName', 'currentStock',
+          'unitCost', 'lowStockThreshold', 'unit', 'updatedAtMs', 'updatedAt'
+        ]);
+      allow update: if isSignedIn() && isValidId(docId) &&
+        isValidInventoryItem(incoming()) &&
+        incoming().docId == existing().docId &&
+        incoming().cafeId == existing().cafeId &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasOnly([
+          'docId', 'cafeId', 'userId', 'itemName', 'currentStock',
+          'unitCost', 'lowStockThreshold', 'unit', 'updatedAtMs', 'updatedAt'
+        ]) && (
+          isApprovedManagerForCafe(existing().cafeId) ||
+          (
+            isApprovedCafeStaff(existing().cafeId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAtMs', 'updatedAt', 'userId'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(docId) &&
+        isApprovedManagerForCafe(existing().cafeId);
+    }
   }
 }

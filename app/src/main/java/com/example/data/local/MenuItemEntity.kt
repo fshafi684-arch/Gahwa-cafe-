@@ -18,8 +18,9 @@ data class MenuItemEntity(
   val imageRes: String = "",
   val costPrice: Double = 0.0,
   val stockQuantity: Int = 100,
-  val trackStock: Boolean = true,
-  val lowStockThreshold: Int = 10
+  val trackStock: Boolean = false,
+  val lowStockThreshold: Int = 10,
+  val updatedAt: Long = 0L
 ) {
   fun toDomainModel(): MenuItem {
     return MenuItem(
@@ -33,7 +34,8 @@ data class MenuItemEntity(
       costPrice = costPrice,
       stockQuantity = stockQuantity,
       trackStock = trackStock,
-      lowStockThreshold = lowStockThreshold
+      lowStockThreshold = lowStockThreshold,
+      updatedAt = updatedAt
     )
   }
 
@@ -50,7 +52,8 @@ data class MenuItemEntity(
         costPrice = item.costPrice,
         stockQuantity = item.stockQuantity,
         trackStock = item.trackStock,
-        lowStockThreshold = item.lowStockThreshold
+        lowStockThreshold = item.lowStockThreshold,
+        updatedAt = item.updatedAt
       )
     }
   }

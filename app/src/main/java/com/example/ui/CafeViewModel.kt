@@ -107,6 +107,16 @@ class CafeViewModel(
   val recipes: StateFlow<List<RecipeItem>> = repository.recipes
   val realtimeLowStockAlerts: SharedFlow<LowStockAlert> = repository.realtimeLowStockAlerts
   val activeLowStockAlerts: StateFlow<List<LowStockAlert>> = repository.activeLowStockAlerts
+  val inventorySyncError: StateFlow<String?> = repository.inventorySyncError
+  val pendingInventorySyncCount: StateFlow<Int> = repository.pendingInventorySyncCount
+
+  fun clearInventorySyncError() {
+    repository.clearInventorySyncError()
+  }
+
+  fun retryPendingInventorySyncs() {
+    repository.flushPendingInventorySyncs()
+  }
 
   // Cashier & Bank state
   val cashiers: StateFlow<List<CashierProfile>> = repository.cashiers

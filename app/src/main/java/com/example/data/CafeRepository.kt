@@ -6,6 +6,8 @@ import androidx.room.withTransaction
 import com.example.data.local.CafeDatabase
 import com.example.data.local.InventoryDao
 import com.example.data.local.InventoryEntity
+import com.example.data.local.MenuItemDao
+import com.example.data.local.MenuItemEntity
 import com.example.data.local.OrderDao
 import com.example.data.local.OrderEntity
 import com.example.data.local.RecipeDao
@@ -18,6 +20,8 @@ import com.example.data.local.ServewareDao
 import com.example.data.local.ServewareEntity
 import com.example.data.local.ShiftReconciliationDao
 import com.example.data.local.ShiftReconciliationEntity
+import com.example.util.CafeNotificationHelper
+import com.example.util.CafeNotificationScheduler
 import com.example.model.APPROVAL_STATUS_APPROVED
 import com.example.model.APPROVAL_STATUS_PENDING
 import com.example.model.CloudSyncStatus
@@ -87,6 +91,7 @@ class CafeRepository {
   private var tableDao: CafeTableDao? = null
   private var servewareDao: ServewareDao? = null
   private var shiftReconciliationDao: ShiftReconciliationDao? = null
+  private var menuItemDao: MenuItemDao? = null
   private var firebaseSync: FirebaseSyncService? = null
   private var appContext: Context? = null
   private val repoScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -128,6 +133,191 @@ class CafeRepository {
   private val _activeLowStockAlerts = MutableStateFlow<List<LowStockAlert>>(emptyList())
   val activeLowStockAlerts: StateFlow<List<LowStockAlert>> = _activeLowStockAlerts.asStateFlow()
 
+  private val _inventorySyncError = MutableStateFlow<String?>(null)
+  val inventorySyncError: StateFlow<String?> = _inventorySyncError.asStateFlow()
+
+  private val _pendingInventorySyncCount = MutableStateFlow(0)
+  val pendingInventorySyncCount: StateFlow<Int> = _pendingInventorySyncCount.asStateFlow()
+
+  @Volatile
+  private var isInitialInventoryLoaded = false
+
+  private val pendingInventoryLock = Any()
+
+  private fun pendingInventoryPrefs() = appContext?.getSharedPreferences(
+    com.example.util.CafeAlertWorker.PENDING_INV_SYNC_PREFS,
+    Context.MODE_PRIVATE
+  )
+
+  private fun readPendingSet(key: String): MutableSet<String> {
+    return pendingInventoryPrefs()?.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()
+  }
+
+  private fun writePendingSet(key: String, values: Set<String>) {
+    pendingInventoryPrefs()?.edit()?.putStringSet(key, values.toSet())?.apply()
+    refreshPendingInventorySyncCount()
+  }
+
+  private fun refreshPendingInventorySyncCount() {
+    val upserts = readPendingSet(com.example.util.CafeAlertWorker.KEY_PENDING_UPSERTS)
+    val deletes = readPendingSet(com.example.util.CafeAlertWorker.KEY_PENDING_DELETES)
+    _pendingInventorySyncCount.value = upserts.size + deletes.size
+  }
+
+  private fun normalizedKey(name: String): String = name.trim().lowercase()
+
+  private fun markInventoryPendingUpsert(itemName: String) {
+    val key = normalizedKey(itemName)
+    if (key.isEmpty()) return
+    synchronized(pendingInventoryLock) {
+      val upserts = readPendingSet(com.example.util.CafeAlertWorker.KEY_PENDING_UPSERTS)
+      val deletes = readPendingSet(com.example.util.CafeAlertWorker.KEY_PENDING_DELETES)
+      deletes.removeAll { normalizedKey(it) == key }
+      upserts.add(itemName.trim())
+      pendingInventoryPrefs()?.edit()
+        ?.putStringSet(com.example.util.CafeAlertWorker.KEY_PENDING_UPSERTS, upserts)
+        ?.putStringSet(com.example.util.CafeAlertWorker.KEY_PENDING_DELETES, deletes)
+        ?.apply()
+      refreshPendingInventorySyncCount()
+    }
+  }
+
+  private fun clearInventoryPendingUpsert(itemName: String) {
+    val key = normalizedKey(itemName)
+    if (key.isEmpty()) return
+    synchronized(pendingInventoryLock) {
+      val upserts = readPendingSet(com.example.util.CafeAlertWorker.KEY_PENDING_UPSERTS)
+      val removed = upserts.removeAll { normalizedKey(it) == key }
+      if (removed) {
+        writePendingSet(com.example.util.CafeAlertWorker.KEY_PENDING_UPSERTS, upserts)
+      }
+    }
+  }
+
+  private fun markInventoryPendingDelete(itemName: String) {
+    val key = normalizedKey(itemName)
+    if (key.isEmpty()) return
+    synchronized(pendingInventoryLock) {
+      val upserts = readPendingSet(com.example.util.CafeAlertWorker.KEY_PENDING_UPSERTS)
+      val deletes = readPendingSet(com.example.util.CafeAlertWorker.KEY_PENDING_DELETES)
+      upserts.removeAll { normalizedKey(it) == key }
+      deletes.add(itemName.trim())
+      pendingInventoryPrefs()?.edit()
+        ?.putStringSet(com.example.util.CafeAlertWorker.KEY_PENDING_UPSERTS, upserts)
+        ?.putStringSet(com.example.util.CafeAlertWorker.KEY_PENDING_DELETES, deletes)
+        ?.apply()
+      refreshPendingInventorySyncCount()
+    }
+  }
+
+  private fun clearInventoryPendingDelete(itemName: String) {
+    val key = normalizedKey(itemName)
+    if (key.isEmpty()) return
+    synchronized(pendingInventoryLock) {
+      val deletes = readPendingSet(com.example.util.CafeAlertWorker.KEY_PENDING_DELETES)
+      val removed = deletes.removeAll { normalizedKey(it) == key }
+      if (removed) {
+        writePendingSet(com.example.util.CafeAlertWorker.KEY_PENDING_DELETES, deletes)
+      }
+    }
+  }
+
+  private fun isInventoryPendingUpsert(itemName: String): Boolean {
+    val key = normalizedKey(itemName)
+    return synchronized(pendingInventoryLock) {
+      readPendingSet(com.example.util.CafeAlertWorker.KEY_PENDING_UPSERTS).any { normalizedKey(it) == key }
+    }
+  }
+
+  private fun isInventoryPendingDelete(itemName: String): Boolean {
+    val key = normalizedKey(itemName)
+    return synchronized(pendingInventoryLock) {
+      readPendingSet(com.example.util.CafeAlertWorker.KEY_PENDING_DELETES).any { normalizedKey(it) == key }
+    }
+  }
+
+  private fun clearAllPendingInventorySync() {
+    synchronized(pendingInventoryLock) {
+      pendingInventoryPrefs()?.edit()?.clear()?.apply()
+      _pendingInventorySyncCount.value = 0
+      _inventorySyncError.value = null
+    }
+  }
+
+  fun clearInventorySyncError() {
+    _inventorySyncError.value = null
+  }
+
+  private fun syncInventoryWithRetryState(item: InventoryItem, isStockOnlyUpdate: Boolean = false) {
+    markInventoryPendingUpsert(item.itemName)
+    val sync = firebaseSync
+    if (sync == null) {
+      return
+    }
+    sync.syncInventoryItem(item, isStockOnlyUpdate = isStockOnlyUpdate) { success, err ->
+      if (success) {
+        clearInventoryPendingUpsert(item.itemName)
+        if (_pendingInventorySyncCount.value == 0) {
+          _inventorySyncError.value = null
+        }
+      } else if (!err.isNullOrBlank() && err != "Not signed in to cloud") {
+        _inventorySyncError.value = "በስልኩ ተቀምጧል፣ ወደ ክላውድ ለመላክ በመጠበቅ ላይ (Saved locally; pending cloud sync: $err)"
+      }
+    }
+  }
+
+  private fun deleteInventoryWithRetryState(itemName: String) {
+    markInventoryPendingDelete(itemName)
+    val sync = firebaseSync ?: return
+    sync.deleteInventoryItemFromFirestore(itemName) { success, err ->
+      if (success) {
+        clearInventoryPendingDelete(itemName)
+        if (_pendingInventorySyncCount.value == 0) {
+          _inventorySyncError.value = null
+        }
+      } else if (!err.isNullOrBlank() && err != "Not signed in to cloud") {
+        _inventorySyncError.value = "በስልኩ ተሰርዟል፣ ከክላውድ ለመሰረዝ በመጠበቅ ላይ (Deleted locally; pending cloud sync)"
+      }
+    }
+  }
+
+  fun flushPendingInventorySyncs() {
+    val sync = firebaseSync ?: return
+    if (sync.currentFirebaseUid() == null) return
+    val pendingDeletes = synchronized(pendingInventoryLock) {
+      readPendingSet(com.example.util.CafeAlertWorker.KEY_PENDING_DELETES).toList()
+    }
+    val pendingUpserts = synchronized(pendingInventoryLock) {
+      readPendingSet(com.example.util.CafeAlertWorker.KEY_PENDING_UPSERTS).toList()
+    }
+    pendingDeletes.forEach { delName ->
+      sync.deleteInventoryItemFromFirestore(delName) { success, _ ->
+        if (success) {
+          clearInventoryPendingDelete(delName)
+          if (_pendingInventorySyncCount.value == 0) _inventorySyncError.value = null
+        }
+      }
+    }
+    if (pendingUpserts.isNotEmpty()) {
+      repoScope.launch {
+        pendingUpserts.forEach { upsertName ->
+          val localItem = inventoryDao?.getInventoryItemIgnoreCase(upsertName)?.toDomain()
+            ?: _inventory.value.find { it.itemName.equals(upsertName, ignoreCase = true) }
+          if (localItem == null) {
+            clearInventoryPendingUpsert(upsertName)
+          } else {
+            sync.syncInventoryItem(localItem) { success, _ ->
+              if (success) {
+                clearInventoryPendingUpsert(localItem.itemName)
+                if (_pendingInventorySyncCount.value == 0) _inventorySyncError.value = null
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   private val _pendingSyncCount = MutableStateFlow(0)
   val pendingSyncCount: StateFlow<Int> = _pendingSyncCount.asStateFlow()
 
@@ -136,6 +326,7 @@ class CafeRepository {
 
   fun initDatabase(context: Context) {
     appContext = context.applicationContext
+    refreshPendingInventorySyncCount()
     val db = CafeDatabase.getDatabase(context)
     cafeDatabase = db
     val dao = db.orderDao()
@@ -152,6 +343,8 @@ class CafeRepository {
     servewareDao = swDao
     val srDao = db.shiftReconciliationDao()
     shiftReconciliationDao = srDao
+    val mDao = db.menuItemDao()
+    menuItemDao = mDao
 
     val sessionPrefs = context.getSharedPreferences("gahwa_auth_session", Context.MODE_PRIVATE)
     val savedCafeId = sessionPrefs.getString("cafe_id", "").orEmpty()
@@ -281,7 +474,7 @@ class CafeRepository {
       }
     }
 
-    // Seed & Observe Inventory and Recipe tables
+    // Seed Inventory & Recipes BEFORE starting the reactive collector to avoid startup races
     repoScope.launch {
       val existingInventory = invDao.getAllInventory()
       if (existingInventory.isEmpty()) {
@@ -295,12 +488,12 @@ class CafeRepository {
           InventoryEntity("Teff/Shiro Flour (የሽሮ ዱቄት)", current_stock = 30.0, unit_cost = 140.0, low_stock_threshold = 5.0, unit = "kg"),
           InventoryEntity("Butter / Niter Qibe (ንፁህ ለጋ ቅቤ)", current_stock = 12.0, unit_cost = 650.0, low_stock_threshold = 2.5, unit = "kg"),
           InventoryEntity("Bread / Loaf (ዳቦ)", current_stock = 75.0, unit_cost = 12.0, low_stock_threshold = 15.0, unit = "pcs"),
-          InventoryEntity("Cake Slices (ኬክ ተቆራጭ)", current_stock = 6.0, unit_cost = 30.0, low_stock_threshold = 10.0, unit = "pcs"), // Low stock triggered!
+          InventoryEntity("Cake Slices (ኬክ ተቆራጭ)", current_stock = 20.0, unit_cost = 30.0, low_stock_threshold = 10.0, unit = "pcs"),
           InventoryEntity("Fish Fillet (የተመረጠ አሳ)", current_stock = 22.0, unit_cost = 280.0, low_stock_threshold = 5.0, unit = "kg"),
           InventoryEntity("Fresh Avocado (አቮካዶ)", current_stock = 28.0, unit_cost = 70.0, low_stock_threshold = 6.0, unit = "kg"),
           InventoryEntity("Fresh Mango (ማንጎ)", current_stock = 24.0, unit_cost = 80.0, low_stock_threshold = 5.0, unit = "kg"),
           InventoryEntity("Bottled Water 1L (ውሃ 1ሊ)", current_stock = 50.0, unit_cost = 25.0, low_stock_threshold = 12.0, unit = "pcs"),
-          InventoryEntity("Soft Drinks (የታሸገ ለስላሳ)", current_stock = 5.0, unit_cost = 32.0, low_stock_threshold = 10.0, unit = "pcs"), // Low stock triggered!
+          InventoryEntity("Soft Drinks (የታሸገ ለስላሳ)", current_stock = 24.0, unit_cost = 32.0, low_stock_threshold = 10.0, unit = "pcs"),
           InventoryEntity("Takeaway Containers (የማሸጊያ እቃ)", current_stock = 90.0, unit_cost = 4.0, low_stock_threshold = 20.0, unit = "pcs")
         )
         invDao.insertAll(defaultIngredients)
@@ -355,15 +548,53 @@ class CafeRepository {
 
       val allRecs = recDao.getAllRecipes()
       _recipes.value = allRecs.map { it.toDomain() }
-    }
 
-    // Observe Inventory changes reactively
-    repoScope.launch {
+      // Observe Inventory changes reactively ONLY after seeding completes, protecting pending local edits
       invDao.getAllInventoryFlow().collect { invEntities ->
         val domainList = invEntities.map { it.toDomain() }
-        _inventory.value = domainList
-        // Update active low-stock alerts
-        refreshActiveLowStockAlerts(domainList, _menuItems.value)
+        _inventory.update { current ->
+          val memByKey = current.associateBy { normalizedKey(it.itemName) }
+          domainList
+            .filterNot { isInventoryPendingDelete(it.itemName) }
+            .map { dbItem ->
+              val mem = memByKey[normalizedKey(dbItem.itemName)]
+              if (mem != null && (mem.updatedAt > dbItem.updatedAt || isInventoryPendingUpsert(dbItem.itemName))) {
+                mem
+              } else {
+                dbItem
+              }
+            }
+        }
+        isInitialInventoryLoaded = true
+        refreshActiveLowStockAlerts(_inventory.value)
+      }
+    }
+
+    // Seed & load persisted Menu Items (catalog/availability only; trackStock stays false)
+    repoScope.launch {
+      val savedMenu = mDao.getAllMenuItemsList()
+      if (savedMenu.isEmpty()) {
+        val defaults = _menuItems.value.map { it.copy(trackStock = false) }
+        val entities = defaults.map { MenuItemEntity.fromDomain(it) }
+        mDao.insertAll(entities)
+      } else {
+        val domainMenu = savedMenu.map {
+          val domain = it.toDomainModel()
+          domain.copy(
+            trackStock = false,
+            isAvailable = if (domain.id == "m71" && domain.stockQuantity == 0 && domain.updatedAt == 0L) true else domain.isAvailable
+          )
+        }
+        _menuItems.update { current ->
+          val currentById = current.associateBy { it.id }
+          val merged = domainMenu.map { saved ->
+            val mem = currentById[saved.id]
+            if (mem != null && mem.updatedAt > saved.updatedAt) mem.copy(trackStock = false) else saved
+          }
+          val savedIds = domainMenu.map { it.id }.toSet()
+          val unsaved = current.filter { it.id !in savedIds && it.updatedAt > 0L }.map { it.copy(trackStock = false) }
+          merged + unsaved
+        }
       }
     }
 
@@ -390,9 +621,12 @@ class CafeRepository {
   private val _dismissedLowStockNames = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
   private fun refreshActiveLowStockAlerts(
-    inventoryList: List<InventoryItem> = _inventory.value,
-    menuList: List<MenuItem> = _menuItems.value
+    inventoryList: List<InventoryItem> = _inventory.value
   ) {
+    // Gate startup low-stock evaluation until local Room data finishes loading
+    if (cafeDatabase != null && !isInitialInventoryLoaded) {
+      return
+    }
     val combined = mutableListOf<LowStockAlert>()
     val seenNames = mutableSetOf<String>()
 
@@ -409,24 +643,8 @@ class CafeRepository {
       }
     }
 
-    menuList.filter { it.isLowStock || it.isOutOfStock }.forEach { menu ->
-      if (menu.name !in _dismissedLowStockNames && seenNames.add(menu.name)) {
-        combined.add(
-          LowStockAlert(
-            itemName = menu.name,
-            currentStock = menu.stockQuantity.toDouble(),
-            threshold = menu.lowStockThreshold.toDouble(),
-            unit = "pcs"
-          )
-        )
-      }
-    }
-
     inventoryList.filter { !it.isLowStock && !it.isOutOfStock }.forEach {
       _dismissedLowStockNames.remove(it.itemName)
-    }
-    menuList.filter { !it.trackStock || (!it.isLowStock && !it.isOutOfStock) }.forEach {
-      _dismissedLowStockNames.remove(it.name)
     }
 
     _activeLowStockAlerts.update { current ->
@@ -474,7 +692,7 @@ class CafeRepository {
       MenuItem("m23", "Fatira (ፈጢራ)", "ቁርስ እና ፈጣን ምግብ", 150.0, "ትኩስ ፈጢራ"),
       MenuItem("m24", "Special Fatira (ፈጢራ ስፔሻል)", "ቁርስ እና ፈጣን ምግብ", 170.0, "በእንቁላልና ማር የቀረበ ልዩ ፈጢራ"),
       MenuItem("m25", "Enkulal Sandwich Special (እንቁላል ሳንድዊች ስፔሻል)", "ቁርስ እና ፈጣን ምግብ", 170.0, "በዳቦ የተዘጋጀ ልዩ የእንቁላል ሳንድዊች"),
-      MenuItem("m26", "Cake (ኬክ ተቆራጭ)", "ቁርስ እና ፈጣን ምግብ", 70.0, "ጣፋጭ የተቆረጠ ኬክ", costPrice = 30.0, stockQuantity = 6, lowStockThreshold = 10),
+      MenuItem("m26", "Cake (ኬክ ተቆራጭ)", "ቁርስ እና ፈጣን ምግብ", 70.0, "ጣፋጭ የተቆረጠ ኬክ", costPrice = 30.0, trackStock = false),
       MenuItem("m27", "bred (ዳቦ)", "ቁርስ እና ፈጣን ምግብ", 20.0, "ትኩስ ዳቦ"),
       MenuItem("m28", "enjara (እንጀራ)", "ቁርስ እና ፈጣን ምግብ", 25.0, "ንፁህ የጤፍ እንጀራ"),
 
@@ -523,14 +741,10 @@ class CafeRepository {
       MenuItem("m68", "Water 1L (ውሃ 1ሊትር)", "ትኩስ ጁስ እና ለስላሳ መጠጦች", 50.0, "1 ሊትር የታሸገ ውሃ"),
       MenuItem("m69", "Water 0.5L (ውሃ 1/2ሊትር)", "ትኩስ ጁስ እና ለስላሳ መጠጦች", 40.0, "ግማሽ ሊትር የታሸገ ውሃ"),
       MenuItem("m70", "Water 0.25L (ውሃ 1/4ሊትር)", "ትኩስ ጁስ እና ለስላሳ መጠጦች", 30.0, "ሩብ ሊትር የታሸገ ውሃ"),
-      MenuItem("m71", "Soft Drink (ለስላሳ)", "ትኩስ ጁስ እና ለስላሳ መጠጦች", 60.0, "ቀዝቃዛ የታሸገ ለስላሳ መጠጥ", costPrice = 32.0, stockQuantity = 0, isAvailable = false)
+      MenuItem("m71", "Soft Drink (ለስላሳ)", "ትኩስ ጁስ እና ለስላሳ መጠጦች", 60.0, "ቀዝቃዛ የታሸገ ለስላሳ መጠጥ", costPrice = 32.0, isAvailable = true, trackStock = false)
     )
   )
   val menuItems: StateFlow<List<MenuItem>> = _menuItems.asStateFlow()
-
-  init {
-    refreshActiveLowStockAlerts()
-  }
 
   // Live Orders queue - starts clean with no sample orders
   private val _orders = MutableStateFlow<List<CafeOrder>>(emptyList())
@@ -627,6 +841,7 @@ class CafeRepository {
       userDao?.clearAllUsers()
       tableDao?.clearAllTables()
       inventoryDao?.clearAll()
+      menuItemDao?.clearAll()
       recipeDao?.clearAll()
       servewareDao?.clearAll()
       shiftReconciliationDao?.clearAll()
@@ -657,6 +872,11 @@ class CafeRepository {
       context.getSharedPreferences("gahwa_security_prefs", Context.MODE_PRIVATE).edit().clear().apply()
       context.getSharedPreferences("gahwa_firebase_prefs", Context.MODE_PRIVATE).edit().clear().apply()
       context.getSharedPreferences("gahwa_cafe_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+      clearAllPendingInventorySync()
+      isInitialInventoryLoaded = false
+      _inventory.value = emptyList()
+      _recipes.value = emptyList()
+      _dismissedLowStockNames.clear()
 
       // 4. Re-initialize tables & inventory cleanly
       initDatabase(context)
@@ -791,6 +1011,12 @@ class CafeRepository {
         service.startRealtimeStaffInvitesSyncForManager { remoteInvites ->
           _staffInvites.value = remoteInvites
         }
+        service.startRealtimeMenuItemsSync { remoteItems ->
+          mergeRemoteMenuItems(remoteItems)
+        }
+        service.startRealtimeInventorySync { remoteInventory ->
+          mergeRemoteInventory(remoteInventory)
+        }
         service.setOnAuthConnectedListener {
           repoScope.launch {
             onGoogleCloudConnected()
@@ -867,7 +1093,7 @@ class CafeRepository {
     editor.apply()
   }
 
-  private suspend fun switchActiveCafeIfNeeded(newCafeId: String, newCafeName: String) {
+  internal suspend fun switchActiveCafeIfNeeded(newCafeId: String, newCafeName: String) {
     val cleanId = normalizeCafeCode(newCafeId)
     if (cleanId.isBlank()) return
     val currentId = normalizeCafeCode(_activeCafeId.value)
@@ -876,6 +1102,15 @@ class CafeRepository {
       userDao?.clearAllUsers()
       servewareDao?.clearAll()
       shiftReconciliationDao?.clearAll()
+      inventoryDao?.clearAll()
+      menuItemDao?.clearAll()
+      recipeDao?.clearAll()
+      clearAllPendingInventorySync()
+      _inventory.value = emptyList()
+      _recipes.value = emptyList()
+      _activeLowStockAlerts.value = emptyList()
+      _dismissedLowStockNames.clear()
+      _menuItems.update { list -> list.map { it.copy(trackStock = false, updatedAt = 0L) } }
       _orders.value = emptyList()
       _bankDeposits.value = emptyList()
       _shiftReconciliations.value = emptyMap()
@@ -984,6 +1219,7 @@ class CafeRepository {
       sync.attachStaffListenerIfApprovedManager()
       sync.attachStaffInvitesListenerIfApprovedManager()
     }
+    flushPendingInventorySyncs()
     sync.refreshCloudListenersForCurrentRole()
     syncPendingOrdersToCloud()
   }
@@ -1500,6 +1736,7 @@ class CafeRepository {
     _bankDeposits.value.forEach { deposit ->
       sync.syncBankDeposit(deposit)
     }
+    flushPendingInventorySyncs()
   }
 
   fun syncAllToCloud() {
@@ -1510,6 +1747,12 @@ class CafeRepository {
     }
     _bankDeposits.value.forEach { deposit ->
       sync.syncBankDeposit(deposit)
+    }
+    _menuItems.value.forEach { item ->
+      sync.syncMenuItem(item)
+    }
+    _inventory.value.forEach { inv ->
+      sync.syncInventoryItem(inv)
     }
   }
 
@@ -1613,21 +1856,28 @@ class CafeRepository {
           }
         }
         if (restoreByInvName.isNotEmpty()) {
+          val restoreNow = System.currentTimeMillis()
           _inventory.update { list ->
             list.map { inv ->
               val addQty = restoreByInvName[inv.itemName.trim().lowercase()] ?: 0.0
-              if (addQty > 0.0) inv.copy(currentStock = inv.currentStock + addQty) else inv
+              if (addQty > 0.0) inv.copy(currentStock = inv.currentStock + addQty, updatedAt = restoreNow) else inv
             }
           }
           inventoryDao?.let { invDao ->
             repoScope.launch {
               for ((key, addQty) in restoreByInvName) {
                 val matchedInv = invMap[key] ?: continue
-                val existingDb = invDao.getInventoryItem(matchedInv.itemName) ?: continue
-                invDao.updateStock(matchedInv.itemName, existingDb.current_stock + addQty)
+                val existingDb = invDao.getInventoryItemIgnoreCase(matchedInv.itemName) ?: continue
+                val restoredQty = (existingDb.current_stock + addQty).coerceAtLeast(0.0)
+                invDao.updateStock(existingDb.item_name, restoredQty, restoreNow)
+                syncInventoryWithRetryState(
+                  existingDb.copy(current_stock = restoredQty, updated_at = restoreNow).toDomain(),
+                  isStockOnlyUpdate = true
+                )
               }
             }
           }
+          refreshActiveLowStockAlerts()
         }
       }
       orderDao?.let { dao ->
@@ -1844,7 +2094,9 @@ class CafeRepository {
     val totalSalePrice = subtotal + effectiveTakeawayFee
 
     if (db != null && invDao != null && recDao != null) {
+      val deductedInventoryItems = mutableListOf<InventoryEntity>()
       val transactionResult = db.withTransaction {
+        deductedInventoryItems.clear()
         // 1. Gather required ingredients across recipes
         val requiredIngredients = mutableMapOf<String, Double>()
 
@@ -1865,15 +2117,15 @@ class CafeRepository {
           }
         }
 
-        // 2. Validate Inventory - BLOCK THE ORDER IF STOCK IS INSUFFICIENT
+        // 2. Validate Inventory (case-insensitive) - BLOCK THE ORDER IF STOCK IS INSUFFICIENT
         for ((ingredientName, neededQty) in requiredIngredients) {
-          val inv = invDao.getInventoryItem(ingredientName)
+          val inv = invDao.getInventoryItemIgnoreCase(ingredientName)
           if (inv != null && inv.current_stock + 1e-6 < neededQty) {
             return@withTransaction OrderPlacementResult.InsufficientStock(
-              itemName = ingredientName,
+              itemName = inv.item_name,
               required = neededQty,
               available = inv.current_stock,
-              message = "ክምችት በቂ አይደለም: $ingredientName! የሚያስፈልገው: $neededQty ${inv.unit}፣ በክምችት ያለው: ${inv.current_stock} ${inv.unit}። እባክዎ መጀመሪያ ክምችት ይሙሉ!"
+              message = "ክምችት በቂ አይደለም: ${inv.item_name}! የሚያስፈልገው: $neededQty ${inv.unit}፣ በክምችት ያለው: ${inv.current_stock} ${inv.unit}። እባክዎ መጀመሪያ ክምችት ይሙሉ!"
             )
           }
         }
@@ -1883,13 +2135,15 @@ class CafeRepository {
         val triggeredAlerts = mutableListOf<LowStockAlert>()
 
         for ((ingredientName, neededQty) in requiredIngredients) {
-          val inv = invDao.getInventoryItem(ingredientName)
+          val inv = invDao.getInventoryItemIgnoreCase(ingredientName)
           if (inv != null) {
             val cost = neededQty * inv.unit_cost
             calculatedCogs += cost
             val newStock = (inv.current_stock - neededQty).coerceAtLeast(0.0)
             // Deduction query in database
-            invDao.updateStock(ingredientName, newStock)
+            val deductTs = System.currentTimeMillis()
+            invDao.updateStock(inv.item_name, newStock, deductTs)
+            deductedInventoryItems.add(inv.copy(current_stock = newStock, updated_at = deductTs))
 
             // INJECT THE REAL-TIME ALARM TRIGGER
             if (newStock <= inv.low_stock_threshold) {
@@ -1941,19 +2195,38 @@ class CafeRepository {
         _locallyDeductedOrderIds.add(order.id)
         _orders.update { listOf(order) + it }
 
-        // Deduct direct menu item stock for catalog UI sync
+        // Deduct direct menu item stock and persist to Room + Firestore
+        val deductNow = System.currentTimeMillis()
+        val updatedMenuToPersist = mutableListOf<MenuItem>()
         _menuItems.update { list ->
           list.map { menuItem ->
             val orderedQty = menuQtyMap[menuItem.id] ?: 0
             if (orderedQty > 0 && menuItem.trackStock) {
               val remaining = (menuItem.stockQuantity - orderedQty).coerceAtLeast(0)
-              menuItem.copy(
+              val updated = menuItem.copy(
                 stockQuantity = remaining,
-                isAvailable = if (remaining == 0) false else menuItem.isAvailable
+                isAvailable = if (remaining == 0) false else menuItem.isAvailable,
+                updatedAt = deductNow
               )
+              updatedMenuToPersist.add(updated)
+              updated
             } else {
               menuItem
             }
+          }
+        }
+        if (updatedMenuToPersist.isNotEmpty()) {
+          menuItemDao?.let { dao ->
+            repoScope.launch {
+              dao.insertAll(updatedMenuToPersist.map { MenuItemEntity.fromDomain(it) })
+            }
+          }
+          updatedMenuToPersist.forEach { firebaseSync?.syncMenuItem(it, isStockOnlyUpdate = true) }
+        }
+        // Sync deducted ingredient inventory items to Firestore with pending retry tracking
+        if (deductedInventoryItems.isNotEmpty()) {
+          deductedInventoryItems.forEach { entity ->
+            syncInventoryWithRetryState(entity.toDomain(), isStockOnlyUpdate = true)
           }
         }
 
@@ -2036,6 +2309,7 @@ class CafeRepository {
       var calculatedCogs = 0.0
       val triggeredAlerts = mutableListOf<LowStockAlert>()
       if (requiredByKey.isNotEmpty()) {
+        val deductNow = System.currentTimeMillis()
         _inventory.update { list ->
           list.map { inv ->
             val neededQty = requiredByKey[inv.itemName.trim().lowercase()] ?: 0.0
@@ -2052,7 +2326,7 @@ class CafeRepository {
                   )
                 )
               }
-              inv.copy(currentStock = newStock)
+              inv.copy(currentStock = newStock, updatedAt = deductNow)
             } else inv
           }
         }
@@ -2172,6 +2446,8 @@ class CafeRepository {
 
   fun restockInventoryItem(name: String, addedAmount: Double) {
     val cleanName = name.trim()
+    val now = System.currentTimeMillis()
+    var updatedDomain: InventoryItem? = null
     _inventory.update { list ->
       list.map { item ->
         if (item.itemName.equals(cleanName, ignoreCase = true)) {
@@ -2179,19 +2455,23 @@ class CafeRepository {
           if (updated > item.lowStockThreshold) {
             _activeLowStockAlerts.update { alerts -> alerts.filterNot { it.itemName == item.itemName } }
           }
-          item.copy(currentStock = updated)
+          item.copy(currentStock = updated, updatedAt = now).also { updatedDomain = it }
         } else item
       }
     }
+    updatedDomain?.let { markInventoryPendingUpsert(it.itemName) }
     refreshActiveLowStockAlerts()
     repoScope.launch {
-      val inv = inventoryDao?.getInventoryItem(name)
+      val inv = inventoryDao?.getInventoryItemIgnoreCase(cleanName)
       if (inv != null) {
-        val updated = inv.current_stock + addedAmount
-        inventoryDao?.updateStock(name, updated)
+        val updated = (inv.current_stock + addedAmount).coerceAtLeast(0.0)
+        inventoryDao?.updateStock(inv.item_name, updated, now)
         if (updated > inv.low_stock_threshold) {
-          _activeLowStockAlerts.update { list -> list.filterNot { it.itemName == name } }
+          _activeLowStockAlerts.update { list -> list.filterNot { it.itemName == inv.item_name } }
         }
+        syncInventoryWithRetryState(inv.copy(current_stock = updated, updated_at = now).toDomain())
+      } else {
+        updatedDomain?.let { syncInventoryWithRetryState(it) }
       }
     }
   }
@@ -2208,18 +2488,24 @@ class CafeRepository {
     val trimmedOld = oldName.trim()
     val finalName = trimmedNew.ifBlank { trimmedOld }
     val cleanUnit = unit.trim().ifBlank { "units" }
+    val safeStock = currentStock.coerceAtLeast(0.0)
+    val safeCost = unitCost.coerceAtLeast(0.0)
+    val safeThreshold = threshold.coerceAtLeast(0.0)
+    val now = System.currentTimeMillis()
+    val updatedItem = InventoryItem(
+      itemName = finalName,
+      currentStock = safeStock,
+      unitCost = safeCost,
+      lowStockThreshold = safeThreshold,
+      unit = cleanUnit,
+      updatedAt = now
+    )
     _inventory.update { list ->
-      val updatedItem = InventoryItem(
-        itemName = finalName,
-        currentStock = currentStock.coerceAtLeast(0.0),
-        unitCost = unitCost.coerceAtLeast(0.0),
-        lowStockThreshold = threshold.coerceAtLeast(0.0),
-        unit = cleanUnit
-      )
       val filtered = list.filterNot { it.itemName.equals(trimmedOld, ignoreCase = true) || it.itemName.equals(finalName, ignoreCase = true) }
-      filtered + updatedItem
+      (filtered + updatedItem).sortedBy { it.itemName }
     }
-    if (trimmedNew.isNotBlank() && trimmedNew != trimmedOld) {
+    val renamed = trimmedNew.isNotBlank() && !trimmedNew.equals(trimmedOld, ignoreCase = true)
+    if (renamed) {
       _recipes.update { recs ->
         recs.map { rec ->
           if (rec.inventoryItemName.equals(trimmedOld, ignoreCase = true)) {
@@ -2227,70 +2513,89 @@ class CafeRepository {
           } else rec
         }
       }
-      _activeLowStockAlerts.update { list -> list.filterNot { it.itemName == trimmedOld } }
-    } else if (currentStock > threshold) {
-      _activeLowStockAlerts.update { list -> list.filterNot { it.itemName == trimmedOld } }
+      _activeLowStockAlerts.update { list -> list.filterNot { it.itemName.equals(trimmedOld, ignoreCase = true) } }
+      clearInventoryPendingUpsert(trimmedOld)
+      markInventoryPendingDelete(trimmedOld)
+    } else if (safeStock > safeThreshold) {
+      _activeLowStockAlerts.update { list -> list.filterNot { it.itemName.equals(trimmedOld, ignoreCase = true) } }
     }
+    markInventoryPendingUpsert(finalName)
     refreshActiveLowStockAlerts()
     repoScope.launch {
-      if (trimmedNew.isNotBlank() && trimmedNew != trimmedOld) {
-        inventoryDao?.delete(trimmedOld)
-        inventoryDao?.insertOrUpdate(
-          InventoryEntity(
-            item_name = trimmedNew,
-            current_stock = currentStock,
-            unit_cost = unitCost,
-            low_stock_threshold = threshold,
-            unit = cleanUnit
-          )
-        )
-        recipeDao?.updateIngredientName(trimmedOld, trimmedNew)
+      val entity = InventoryEntity.fromDomain(updatedItem)
+      val db = cafeDatabase
+      if (db != null) {
+        db.withTransaction {
+          val existingOld = inventoryDao?.getInventoryItemIgnoreCase(trimmedOld)
+          if (renamed) {
+            if (existingOld != null) {
+              inventoryDao?.delete(existingOld.item_name)
+              recipeDao?.updateIngredientName(existingOld.item_name, finalName)
+            } else {
+              inventoryDao?.delete(trimmedOld)
+              recipeDao?.updateIngredientName(trimmedOld, finalName)
+            }
+          }
+          inventoryDao?.insertOrUpdate(entity)
+        }
       } else {
-        inventoryDao?.insertOrUpdate(
-          InventoryEntity(
-            item_name = trimmedOld,
-            current_stock = currentStock,
-            unit_cost = unitCost,
-            low_stock_threshold = threshold,
-            unit = cleanUnit
-          )
-        )
+        if (renamed) {
+          inventoryDao?.delete(trimmedOld)
+          recipeDao?.updateIngredientName(trimmedOld, finalName)
+        }
+        inventoryDao?.insertOrUpdate(entity)
       }
+      if (renamed) {
+        deleteInventoryWithRetryState(trimmedOld)
+      }
+      syncInventoryWithRetryState(updatedItem)
     }
   }
 
   fun addInventoryItem(name: String, currentStock: Double, unitCost: Double, threshold: Double, unit: String = "units") {
     val cleanName = name.trim()
+    val now = System.currentTimeMillis()
     val domainItem = InventoryItem(
       itemName = cleanName,
       currentStock = currentStock.coerceAtLeast(0.0),
       unitCost = unitCost.coerceAtLeast(0.0),
       lowStockThreshold = threshold.coerceAtLeast(0.0),
-      unit = unit.trim().ifBlank { "units" }
+      unit = unit.trim().ifBlank { "units" },
+      updatedAt = now
     )
     _inventory.update { list ->
       val idx = list.indexOfFirst { it.itemName.equals(cleanName, ignoreCase = true) }
-      if (idx >= 0) list.toMutableList().apply { set(idx, domainItem) } else list + domainItem
+      (if (idx >= 0) list.toMutableList().apply { set(idx, domainItem) } else list + domainItem).sortedBy { it.itemName }
     }
+    markInventoryPendingUpsert(cleanName)
     refreshActiveLowStockAlerts()
     repoScope.launch {
-      inventoryDao?.insertOrUpdate(
-        InventoryEntity(
-          item_name = domainItem.itemName,
-          current_stock = domainItem.currentStock,
-          unit_cost = domainItem.unitCost,
-          low_stock_threshold = domainItem.lowStockThreshold,
-          unit = domainItem.unit
-        )
-      )
+      inventoryDao?.insertOrUpdate(InventoryEntity.fromDomain(domainItem))
+      syncInventoryWithRetryState(domainItem)
     }
   }
 
   fun deleteInventoryItem(name: String) {
-    _inventory.update { list -> list.filterNot { it.itemName.equals(name, ignoreCase = true) } }
-    _activeLowStockAlerts.update { list -> list.filterNot { it.itemName == name } }
+    val cleanName = name.trim()
+    _inventory.update { list -> list.filterNot { it.itemName.equals(cleanName, ignoreCase = true) } }
+    _recipes.update { list -> list.filterNot { it.inventoryItemName.equals(cleanName, ignoreCase = true) } }
+    _activeLowStockAlerts.update { list -> list.filterNot { it.itemName.equals(cleanName, ignoreCase = true) } }
+    _dismissedLowStockNames.removeAll { it.equals(cleanName, ignoreCase = true) }
+    markInventoryPendingDelete(cleanName)
     repoScope.launch {
-      inventoryDao?.delete(name)
+      val existing = inventoryDao?.getInventoryItemIgnoreCase(cleanName)
+      val targetName = existing?.item_name ?: cleanName
+      val db = cafeDatabase
+      if (db != null) {
+        db.withTransaction {
+          inventoryDao?.delete(targetName)
+          recipeDao?.deleteRecipesForIngredient(targetName)
+        }
+      } else {
+        inventoryDao?.delete(targetName)
+        recipeDao?.deleteRecipesForIngredient(targetName)
+      }
+      deleteInventoryWithRetryState(targetName)
     }
   }
 
@@ -3079,12 +3384,72 @@ class CafeRepository {
     }
   }
 
-  fun toggleMenuItemAvailability(itemId: String) {
-    _menuItems.update { list ->
-      list.map { item ->
-        if (item.id == itemId) item.copy(isAvailable = !item.isAvailable) else item
+  private fun persistAndSyncMenuItem(item: MenuItem) {
+    repoScope.launch {
+      menuItemDao?.insert(MenuItemEntity.fromDomain(item))
+    }
+    firebaseSync?.syncMenuItem(item)
+  }
+
+  internal fun mergeRemoteMenuItems(remoteItems: List<MenuItem>) {
+    if (remoteItems.isEmpty()) return
+    val toPersist = mutableListOf<MenuItemEntity>()
+    _menuItems.update { current ->
+      val map = current.associateBy { it.id }.toMutableMap()
+      for (remote in remoteItems) {
+        val normalizedRemote = remote.copy(trackStock = false)
+        val local = map[normalizedRemote.id]
+        if (local == null || normalizedRemote.updatedAt > local.updatedAt) {
+          map[normalizedRemote.id] = normalizedRemote
+          toPersist.add(MenuItemEntity.fromDomain(normalizedRemote))
+        }
+      }
+      map.values.sortedWith(compareBy<MenuItem> { it.category }.thenBy { it.id })
+    }
+    if (toPersist.isNotEmpty()) {
+      repoScope.launch {
+        menuItemDao?.insertAll(toPersist)
       }
     }
+  }
+
+  internal fun mergeRemoteInventory(remoteItems: List<InventoryItem>) {
+    if (remoteItems.isEmpty()) return
+    val toPersist = mutableListOf<InventoryEntity>()
+    _inventory.update { current ->
+      val map = current.associateBy { normalizedKey(it.itemName) }.toMutableMap()
+      for (remote in remoteItems) {
+        val key = normalizedKey(remote.itemName)
+        if (isInventoryPendingUpsert(remote.itemName) || isInventoryPendingDelete(remote.itemName)) {
+          continue
+        }
+        val local = map[key]
+        if (local == null || remote.updatedAt > local.updatedAt) {
+          map[key] = remote
+          toPersist.add(InventoryEntity.fromDomain(remote))
+        }
+      }
+      map.values.sortedBy { it.itemName }
+    }
+    if (toPersist.isNotEmpty()) {
+      repoScope.launch {
+        inventoryDao?.insertAll(toPersist)
+      }
+    }
+    refreshActiveLowStockAlerts()
+  }
+
+  fun toggleMenuItemAvailability(itemId: String) {
+    val now = System.currentTimeMillis()
+    var persisted: MenuItem? = null
+    _menuItems.update { list ->
+      list.map { item ->
+        if (item.id == itemId) {
+          item.copy(isAvailable = !item.isAvailable, updatedAt = now).also { persisted = it }
+        } else item
+      }
+    }
+    persisted?.let { persistAndSyncMenuItem(it) }
   }
 
   fun addMenuItem(
@@ -3094,22 +3459,25 @@ class CafeRepository {
     description: String,
     costPrice: Double = price * 0.45,
     stockQuantity: Int = 50,
-    trackStock: Boolean = true,
+    trackStock: Boolean = false,
     lowStockThreshold: Int = 10
   ) {
+    val now = System.currentTimeMillis()
     val newItem = MenuItem(
-      id = "m_${System.currentTimeMillis()}",
+      id = "m_${now}",
       name = name,
       category = category,
       price = price,
       description = description,
-      isAvailable = if (trackStock) stockQuantity > 0 else true,
+      isAvailable = true,
       costPrice = costPrice,
       stockQuantity = stockQuantity,
-      trackStock = trackStock,
-      lowStockThreshold = lowStockThreshold
+      trackStock = false,
+      lowStockThreshold = lowStockThreshold,
+      updatedAt = now
     )
     _menuItems.update { it + newItem }
+    persistAndSyncMenuItem(newItem)
     refreshActiveLowStockAlerts()
   }
 
@@ -3124,11 +3492,12 @@ class CafeRepository {
     trackStock: Boolean? = null,
     lowStockThreshold: Int? = null
   ) {
+    val now = System.currentTimeMillis()
+    var persisted: MenuItem? = null
     _menuItems.update { list ->
       list.map { item ->
         if (item.id == itemId) {
           val newStock = stockQuantity ?: item.stockQuantity
-          val newTrack = trackStock ?: item.trackStock
           item.copy(
             name = name,
             category = category,
@@ -3136,27 +3505,17 @@ class CafeRepository {
             description = description,
             costPrice = costPrice ?: item.costPrice,
             stockQuantity = newStock,
-            trackStock = newTrack,
+            trackStock = false,
             lowStockThreshold = lowStockThreshold ?: item.lowStockThreshold,
-            isAvailable = if (newTrack && newStock <= 0) false else item.isAvailable
-          )
+            updatedAt = now
+          ).also { persisted = it }
         } else {
           item
         }
       }
     }
-    _menuItems.value.find { it.id == itemId }?.let { updated ->
-      if (updated.isLowStock || updated.isOutOfStock) {
-        _dismissedLowStockNames.remove(updated.name)
-        _realtimeLowStockAlerts.tryEmit(
-          LowStockAlert(
-            itemName = updated.name,
-            currentStock = updated.stockQuantity.toDouble(),
-            threshold = updated.lowStockThreshold.toDouble(),
-            unit = "pcs"
-          )
-        )
-      }
+    persisted?.let { updated ->
+      persistAndSyncMenuItem(updated)
     }
     refreshActiveLowStockAlerts()
   }
@@ -3171,8 +3530,10 @@ class CafeRepository {
     removedItem?.let { deleted ->
       _recipes.update { list -> list.filterNot { it.menuItemId == itemId } }
       repoScope.launch {
+        menuItemDao?.delete(itemId)
         recipeDao?.deleteRecipesForMenuItem(itemId)
       }
+      firebaseSync?.deleteMenuItemFromFirestore(itemId)
       _dismissedLowStockNames.remove(deleted.name)
       _activeLowStockAlerts.update { list -> list.filterNot { it.itemName == deleted.name } }
       refreshActiveLowStockAlerts()
@@ -3181,54 +3542,56 @@ class CafeRepository {
   }
 
   fun updateMenuItemStock(itemId: String, newStock: Int) {
+    val now = System.currentTimeMillis()
+    var persisted: MenuItem? = null
     _menuItems.update { list ->
       list.map { item ->
         if (item.id == itemId) {
           val safe = newStock.coerceAtLeast(0)
           item.copy(
             stockQuantity = safe,
-            isAvailable = if (item.trackStock && safe <= 0) false else (if (safe > 0) true else item.isAvailable)
-          )
+            trackStock = false,
+            updatedAt = now
+          ).also { persisted = it }
         } else item
       }
     }
-    _menuItems.value.find { it.id == itemId }?.let { updated ->
-      if (updated.isLowStock || updated.isOutOfStock) {
-        _dismissedLowStockNames.remove(updated.name)
-        _realtimeLowStockAlerts.tryEmit(
-          LowStockAlert(
-            itemName = updated.name,
-            currentStock = updated.stockQuantity.toDouble(),
-            threshold = updated.lowStockThreshold.toDouble(),
-            unit = "pcs"
-          )
-        )
-      }
+    persisted?.let { updated ->
+      persistAndSyncMenuItem(updated)
     }
     refreshActiveLowStockAlerts()
   }
 
   fun restockMenuItem(itemId: String, addedAmount: Int) {
+    val now = System.currentTimeMillis()
+    var persisted: MenuItem? = null
     _menuItems.update { list ->
       list.map { item ->
         if (item.id == itemId) {
           val updated = (item.stockQuantity + addedAmount).coerceAtLeast(0)
           item.copy(
             stockQuantity = updated,
-            isAvailable = if (updated > 0) true else item.isAvailable
-          )
+            isAvailable = if (updated > 0) true else item.isAvailable,
+            updatedAt = now
+          ).also { persisted = it }
         } else item
       }
     }
+    persisted?.let { persistAndSyncMenuItem(it) }
     refreshActiveLowStockAlerts()
   }
 
   fun updateMenuItemCost(itemId: String, newCost: Double) {
+    val now = System.currentTimeMillis()
+    var persisted: MenuItem? = null
     _menuItems.update { list ->
       list.map { item ->
-        if (item.id == itemId) item.copy(costPrice = newCost.coerceAtLeast(0.0)) else item
+        if (item.id == itemId) {
+          item.copy(costPrice = newCost.coerceAtLeast(0.0), updatedAt = now).also { persisted = it }
+        } else item
       }
     }
+    persisted?.let { persistAndSyncMenuItem(it) }
   }
 
   fun updateMenuItemStockDetails(
@@ -3238,6 +3601,8 @@ class CafeRepository {
     trackStock: Boolean,
     lowStockThreshold: Int
   ) {
+    val now = System.currentTimeMillis()
+    var persisted: MenuItem? = null
     _menuItems.update { list ->
       list.map { item ->
         if (item.id == itemId) {
@@ -3245,25 +3610,15 @@ class CafeRepository {
           item.copy(
             stockQuantity = safeStock,
             costPrice = costPrice.coerceAtLeast(0.0),
-            trackStock = trackStock,
+            trackStock = false,
             lowStockThreshold = lowStockThreshold.coerceAtLeast(1),
-            isAvailable = if (trackStock && safeStock <= 0) false else (if (safeStock > 0) true else item.isAvailable)
-          )
+            updatedAt = now
+          ).also { persisted = it }
         } else item
       }
     }
-    _menuItems.value.find { it.id == itemId }?.let { updated ->
-      if (updated.isLowStock || updated.isOutOfStock) {
-        _dismissedLowStockNames.remove(updated.name)
-        _realtimeLowStockAlerts.tryEmit(
-          LowStockAlert(
-            itemName = updated.name,
-            currentStock = updated.stockQuantity.toDouble(),
-            threshold = updated.lowStockThreshold.toDouble(),
-            unit = "pcs"
-          )
-        )
-      }
+    persisted?.let { updated ->
+      persistAndSyncMenuItem(updated)
     }
     refreshActiveLowStockAlerts()
   }
@@ -3294,12 +3649,22 @@ class CafeRepository {
     val grossProfit = (totalRevenue - totalCost).coerceAtLeast(0.0)
     val margin = if (totalRevenue > 0) (grossProfit / totalRevenue) * 100.0 else 0.0
 
-    val currentItems = _menuItems.value
-    val totalInventoryValue = currentItems.filter { it.trackStock }.sumOf { it.totalInventoryCostValue }
-    val potentialRevenue = currentItems.filter { it.trackStock }.sumOf { it.potentialRevenue }
-    val potentialProfit = currentItems.filter { it.trackStock }.sumOf { it.potentialProfit }
-    val lowStockCount = currentItems.count { it.isLowStock }
-    val outOfStockCount = currentItems.count { it.isOutOfStock }
+    // Inventory Table is the single source of truth for valuation and low/out-of-stock KPIs
+    val currentInventory = _inventory.value
+    val totalInventoryValue = currentInventory.sumOf { it.totalValuation }
+    val lowStockCount = currentInventory.count { it.isLowStock }
+    val outOfStockCount = currentInventory.count { it.isOutOfStock }
+
+    val avgMarkupFactor = if (totalRevenue > 0.0 && totalCost > 0.0) {
+      (totalRevenue / totalCost).coerceIn(1.0, 5.0)
+    } else {
+      val menuMargins = _menuItems.value.mapNotNull { m ->
+        if (m.price > 0.0 && m.costPrice > 0.0) (m.price / m.costPrice).coerceIn(1.0, 5.0) else null
+      }
+      if (menuMargins.isNotEmpty()) menuMargins.average() else 1.8
+    }
+    val potentialRevenue = totalInventoryValue * avgMarkupFactor
+    val potentialProfit = (potentialRevenue - totalInventoryValue).coerceAtLeast(0.0)
 
     return ProfitSummary(
       totalRevenue = totalRevenue,
@@ -4058,6 +4423,9 @@ class CafeRepository {
       .putString("cafe_name", effectiveCafeName)
       .putBoolean("is_logged_in", profile.isLoggedIn)
       .apply()
+    if (profile.isLoggedIn) {
+      CafeNotificationScheduler.schedulePeriodicChecks(context)
+    }
   }
 
   fun getSavedUserSession(context: Context): UserProfile? {
@@ -4126,6 +4494,8 @@ class CafeRepository {
   fun clearUserSession(context: Context) {
     val prefs = context.getSharedPreferences("gahwa_auth_session", Context.MODE_PRIVATE)
     prefs.edit().clear().apply()
+    CafeNotificationScheduler.cancelChecks(context)
+    CafeNotificationHelper.clearDeduplicationState(context)
   }
 
   fun persistTableState(table: CafeTable) {
