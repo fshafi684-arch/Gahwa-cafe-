@@ -155,6 +155,7 @@ data class BankDepositRecord(
 
 enum class ManagerTab(val title: String) {
   DAILY_REPORT("የዕለት ሪፖርት"),
+  REPORTS_CENTER("የሪፖርት ማዕከል"),
   LIVE_QUEUE("የቀጥታ ትዕዛዞች"),
   MENU("የምግብ ዝርዝር"),
   STOCK_PROFIT("ክምችት & ትርፍ"),

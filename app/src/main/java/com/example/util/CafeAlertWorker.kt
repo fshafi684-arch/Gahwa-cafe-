@@ -129,6 +129,10 @@ class CafeAlertWorker(
                 val docId = FirebaseSyncService.inventoryDocId(cafeId, delName)
                 firestore.collection(FirebaseSyncService.COLLECTION_INVENTORY).document(docId).delete().await()
                 clearedDeletes.add(delName)
+              } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
+                if (e.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND) {
+                  clearedDeletes.add(delName)
+                }
               } catch (_: Exception) {
                 // Keep queued for next worker run
               }

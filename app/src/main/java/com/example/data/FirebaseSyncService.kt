@@ -112,6 +112,7 @@ class FirebaseSyncService(
   @Volatile private var activeCafeNameOverride: String = ""
   @Volatile private var lastResolvedUid: String = ""
   @Volatile private var lastResolvedEmail: String = ""
+  @Volatile private var cachedUserCloudContext: CurrentUserCloudContext? = null
 
   private var ordersListener: ListenerRegistration? = null
   private var ordersListenerIsManagerScope: Boolean? = null
@@ -180,6 +181,7 @@ class FirebaseSyncService(
       } else {
         lastResolvedUid = ""
         lastResolvedEmail = ""
+        cachedUserCloudContext = null
         _syncStatus.value = CloudSyncStatus.LOCAL_ONLY
         _syncMessage.value = "Local Mode (Sign in with Google to sync cloud)"
         stopRealtimeSync()
@@ -354,6 +356,7 @@ class FirebaseSyncService(
     activeCafeNameOverride = ""
     lastResolvedUid = ""
     lastResolvedEmail = ""
+    cachedUserCloudContext = null
     orderOwnerUids.clear()
     servewareOwnerUids.clear()
     shiftReconOwnerUids.clear()
@@ -388,7 +391,7 @@ class FirebaseSyncService(
         role = userSnap.getString("role").orEmpty(),
         isManager = userSnap.getBoolean("isManager") == true,
         approvalStatus = userSnap.getString("approvalStatus") ?: APPROVAL_STATUS_PENDING
-      )
+      ).also { cachedUserCloudContext = it }
     } catch (_: Exception) {
       null
     }
@@ -1367,8 +1370,13 @@ class FirebaseSyncService(
     }
     scope.launch {
       try {
-        val ctx = fetchCurrentUserCloudContext(user.uid)
-        val cafeId = resolveEffectiveCafeId(ctx)
+        val ctx = cachedUserCloudContext?.takeIf { it.uid == user.uid }
+          ?: if (isStockOnlyUpdate) fetchCurrentUserCloudContext(user.uid) else null
+        val cafeId = if (ctx != null && isValidCafeCode(ctx.cafeId)) {
+          ctx.cafeId
+        } else {
+          resolveWriteCafeId(user.uid)
+        }
         if (!isValidCafeCode(cafeId)) {
           onResult?.invoke(false, "Cafe workspace not resolved")
           return@launch
@@ -1421,17 +1429,24 @@ class FirebaseSyncService(
     }
     scope.launch {
       try {
-        val ctx = fetchCurrentUserCloudContext(user.uid)
-        val cafeId = resolveEffectiveCafeId(ctx)
+        val cafeId = resolveWriteCafeId(user.uid)
         if (!isValidCafeCode(cafeId)) {
           onResult?.invoke(false, "Cafe workspace not resolved")
           return@launch
         }
         val docId = inventoryDocId(cafeId, itemName)
         db.collection(COLLECTION_INVENTORY).document(docId).delete().await()
+        _lastSyncedTime.value = System.currentTimeMillis()
         onResult?.invoke(true, null)
       } catch (e: CancellationException) {
         throw e
+      } catch (e: FirebaseFirestoreException) {
+        if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+          onResult?.invoke(true, null)
+        } else {
+          handleFirestoreError(e, OperationType.DELETE, "$COLLECTION_INVENTORY/$itemName")
+          onResult?.invoke(false, e.message ?: "Cloud stock delete failed")
+        }
       } catch (e: Exception) {
         handleFirestoreError(e, OperationType.DELETE, "$COLLECTION_INVENTORY/$itemName")
         onResult?.invoke(false, e.message ?: "Cloud stock delete failed")

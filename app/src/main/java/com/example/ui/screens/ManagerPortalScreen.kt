@@ -49,6 +49,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -312,6 +313,7 @@ fun ManagerPortalScreen(
 
   val currentSectionTitle = when (currentTab) {
     ManagerTab.DAILY_REPORT -> "Daily Report • የዕለት ሪፖርት"
+    ManagerTab.REPORTS_CENTER -> "የሪፖርት ማዕከል • Reports"
     ManagerTab.LIVE_QUEUE -> "Live Queue • ቀጥታ ትዕዛዞች"
     ManagerTab.MENU -> "Menu Catalog • ዝርዝር"
     ManagerTab.STOCK_PROFIT -> "Stock & Profit • ክምችት እና ትርፍ"
@@ -445,6 +447,7 @@ fun ManagerPortalScreen(
 
           val sections = listOf(
             DrawerSectionEntry(ManagerTab.DAILY_REPORT, "Daily Report", Icons.Default.DateRange),
+            DrawerSectionEntry(ManagerTab.REPORTS_CENTER, "የሪፖርት ማዕከል • Reports", Icons.Default.Assessment),
             DrawerSectionEntry(ManagerTab.LIVE_QUEUE, "Live Queue", Icons.Default.Schedule, activeOrdersCount),
             DrawerSectionEntry(ManagerTab.MENU, "Menu Catalog", Icons.Default.RestaurantMenu, menuItems.size),
             DrawerSectionEntry(ManagerTab.STOCK_PROFIT, "Stock & Profit", Icons.AutoMirrored.Filled.TrendingUp, lowOrOutCount),
@@ -722,6 +725,12 @@ fun ManagerPortalScreen(
                       }
                     }
                   }
+                )
+              }
+              ManagerTab.REPORTS_CENTER -> {
+                ReportsCenterScreen(
+                  viewModel = viewModel,
+                  snackbarHostState = snackbarHostState
                 )
               }
               ManagerTab.LIVE_QUEUE -> {
@@ -1812,14 +1821,17 @@ private fun MenuCatalogItemCard(
             text = "${item.price.toInt()} ETB",
             color = HbCaramel,
             fontSize = 13.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
           )
           Text(
             text = " • ${item.category}",
             color = GahwaTextSecondary,
             fontSize = 12.sp,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
           )
         }
 
@@ -1834,25 +1846,28 @@ private fun MenuCatalogItemCard(
         )
       }
 
-      Spacer(modifier = Modifier.width(10.dp))
+      Spacer(modifier = Modifier.width(6.dp))
 
-      // Edit Button (Screenshot 4 right: clean circle with caramel pencil)
-      Box(
-        modifier = Modifier
-          .size(42.dp)
-          .clip(CircleShape)
-          .background(HbWarmCream)
-          .border(1.dp, Color(0xFFDEC3A6), CircleShape)
-          .clickable { onEdit() }
-          .testTag("edit_menu_item_${item.id}"),
-        contentAlignment = Alignment.Center
+      // Edit Button (clean circle symbol with full 48.dp touch target)
+      IconButton(
+        onClick = { onEdit() },
+        modifier = Modifier.testTag("edit_menu_item_${item.id}")
       ) {
-        Icon(
-          imageVector = Icons.Default.Edit,
-          contentDescription = "Edit Item",
-          tint = HbCaramel,
-          modifier = Modifier.size(18.dp)
-        )
+        Box(
+          modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(HbWarmCream)
+            .border(1.dp, Color(0xFFDEC3A6), CircleShape),
+          contentAlignment = Alignment.Center
+        ) {
+          Icon(
+            imageVector = Icons.Default.Edit,
+            contentDescription = "Edit Item",
+            tint = HbCaramel,
+            modifier = Modifier.size(18.dp)
+          )
+        }
       }
     }
   }
@@ -2038,7 +2053,7 @@ private fun LiveQueueTabContent(
 // Add & Edit Dialogs
 // -------------------------------------------------------------
 @Composable
-private fun AddMenuItemDialog(
+internal fun AddMenuItemDialog(
   onDismiss: () -> Unit,
   onConfirm: (String, String, Double, String) -> Unit
 ) {

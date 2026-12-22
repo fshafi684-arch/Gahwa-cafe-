@@ -1520,7 +1520,7 @@ class CafeViewModel(
     description: String,
     costPrice: Double = price * 0.45,
     stockQuantity: Int = 50,
-    trackStock: Boolean = true,
+    trackStock: Boolean = false,
     lowStockThreshold: Int = 10
   ) {
     repository.addMenuItem(name, category, price, description, costPrice, stockQuantity, trackStock, lowStockThreshold)

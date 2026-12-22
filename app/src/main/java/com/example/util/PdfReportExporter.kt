@@ -25,7 +25,9 @@ import java.util.Locale
 enum class ReportPeriod(val titleEn: String, val titleAm: String, val days: Int) {
   DAILY("Daily Sales & Profit Report", "የዕለት ሽያጭ እና ትርፍ ሪፖርት", 1),
   WEEKLY("Weekly Sales & Profit Report", "የሳምንት ሽያጭ እና ትርፍ ሪፖርት", 7),
-  MONTHLY("Monthly Sales & Profit Report", "የወር ሽያጭ እና ትርፍ ሪፖርት", 30)
+  MONTHLY("Monthly Sales & Profit Report", "የወር ሽያጭ እና ትርፍ ሪፖርት", 30),
+  YEARLY("Yearly Sales & Profit Report", "ዓመታዊ ሽያጭ እና ትርፍ ሪፖርት", 365),
+  CUSTOM("Custom Date Range Report", "የተመረጠ ቀን ሪፖርት", 0)
 }
 
 data class ItemSalesSummary(
@@ -124,9 +126,45 @@ object PdfReportExporter {
           set(Calendar.SECOND, 0)
           set(Calendar.MILLISECOND, 0)
         }
+        ReportPeriod.YEARLY -> {
+          set(Calendar.DAY_OF_YEAR, 1)
+          set(Calendar.HOUR_OF_DAY, 0)
+          set(Calendar.MINUTE, 0)
+          set(Calendar.SECOND, 0)
+          set(Calendar.MILLISECOND, 0)
+        }
+        ReportPeriod.CUSTOM -> {
+          set(Calendar.HOUR_OF_DAY, 0)
+          set(Calendar.MINUTE, 0)
+          set(Calendar.SECOND, 0)
+          set(Calendar.MILLISECOND, 0)
+        }
       }
     }
     val startMillis = startCal.timeInMillis
+    return buildReportDataForRange(
+      period = period,
+      startMillis = startMillis,
+      endMillis = endMillis,
+      customDateRangeLabel = null,
+      orders = orders,
+      waiters = waiters,
+      menuItems = menuItems
+    )
+  }
+
+  /**
+   * Aggregates sales and profit data for an explicit inclusive [startMillis]..[endMillis] window.
+   */
+  fun buildReportDataForRange(
+    period: ReportPeriod,
+    startMillis: Long,
+    endMillis: Long,
+    customDateRangeLabel: String? = null,
+    orders: List<CafeOrder>,
+    waiters: List<WaiterProfile>,
+    menuItems: List<MenuItem> = emptyList()
+  ): SalesReportData {
 
     val menuById = menuItems.associateBy { it.id }
     val menuByName = menuItems.associateBy { it.name.lowercase() }
@@ -325,7 +363,8 @@ object PdfReportExporter {
       )
     }.sortedByDescending { it.profit }
 
-    val dateRangeLabel = "${dateFormat.format(Date(startMillis))} – ${dateFormat.format(Date(endMillis))}"
+    val dateRangeLabel = customDateRangeLabel?.takeIf { it.isNotBlank() }
+      ?: "${dateFormat.format(Date(startMillis))} – ${dateFormat.format(Date(endMillis))}"
     val generatedAt = "${dateFormat.format(Date())} at ${timeFormat.format(Date())}"
 
     return SalesReportData(

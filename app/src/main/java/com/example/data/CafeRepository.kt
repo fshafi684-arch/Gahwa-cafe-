@@ -250,18 +250,16 @@ class CafeRepository {
 
   private fun syncInventoryWithRetryState(item: InventoryItem, isStockOnlyUpdate: Boolean = false) {
     markInventoryPendingUpsert(item.itemName)
-    val sync = firebaseSync
-    if (sync == null) {
-      return
-    }
+    val sync = firebaseSync ?: return
     sync.syncInventoryItem(item, isStockOnlyUpdate = isStockOnlyUpdate) { success, err ->
       if (success) {
         clearInventoryPendingUpsert(item.itemName)
         if (_pendingInventorySyncCount.value == 0) {
           _inventorySyncError.value = null
         }
-      } else if (!err.isNullOrBlank() && err != "Not signed in to cloud") {
-        _inventorySyncError.value = "በስልኩ ተቀምጧል፣ ወደ ክላውድ ለመላክ በመጠበቅ ላይ (Saved locally; pending cloud sync: $err)"
+      } else if (!err.isNullOrBlank()) {
+        _inventorySyncError.value = null
+        Log.w("CafeRepository", "Queued silent inventory sync retry for ${item.itemName}: $err")
       }
     }
   }
@@ -275,8 +273,9 @@ class CafeRepository {
         if (_pendingInventorySyncCount.value == 0) {
           _inventorySyncError.value = null
         }
-      } else if (!err.isNullOrBlank() && err != "Not signed in to cloud") {
-        _inventorySyncError.value = "በስልኩ ተሰርዟል፣ ከክላውድ ለመሰረዝ በመጠበቅ ላይ (Deleted locally; pending cloud sync)"
+      } else if (!err.isNullOrBlank()) {
+        _inventorySyncError.value = null
+        Log.w("CafeRepository", "Queued silent inventory delete retry for $itemName: $err")
       }
     }
   }

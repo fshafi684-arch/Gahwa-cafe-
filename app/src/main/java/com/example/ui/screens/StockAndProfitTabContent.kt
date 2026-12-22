@@ -124,8 +124,6 @@ fun StockAndProfitTabContent(
 
   val inventory by viewModel.inventory.collectAsState()
   val recipes by viewModel.recipes.collectAsState()
-  val inventorySyncError by viewModel.inventorySyncError.collectAsState()
-  val pendingInventorySyncCount by viewModel.pendingInventorySyncCount.collectAsState()
 
   val invByKey = remember(inventory) {
     inventory.associateBy { it.itemName.trim().lowercase() }
@@ -283,40 +281,6 @@ fun StockAndProfitTabContent(
           verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
     // 1. Header Banner & Quick Insights
-    if (inventorySyncError != null || pendingInventorySyncCount > 0) {
-      item {
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7)),
-          border = BorderStroke(1.dp, Color(0xFFF59E0B)),
-          modifier = Modifier.fillMaxWidth().testTag("stock_sync_warning_banner")
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = if (pendingInventorySyncCount > 0) "ክላውድ ማመሳሰል በመጠበቅ ላይ ($pendingInventorySyncCount እቃዎች)" else "የክላውድ ማስጠንቀቂያ",
-                color = Color(0xFF92400E),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-              )
-              Text(
-                text = inventorySyncError ?: "በስልኩ የተቀመጠው ለውጥ ኢንተርኔት ሲመለስ በራስ-ሰር ይመሳሰላል።",
-                color = Color(0xFF92400E),
-                fontSize = 11.sp
-              )
-            }
-            TextButton(onClick = { viewModel.retryPendingInventorySyncs() }) {
-              Text("ድገም", color = Color(0xFF92400E), fontWeight = FontWeight.Bold)
-            }
-          }
-        }
-      }
-    }
-
     item {
       StockProfitHeaderBanner(
         profitSummary = profitSummary,
@@ -427,20 +391,17 @@ fun StockAndProfitTabContent(
     item {
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
         Text(
           text = "የእያንዳንዱ ሜኑ ክምችትና ትርፍ (${filteredItems.size})",
           color = GahwaTextPrimary,
-          fontSize = 16.sp,
-          fontWeight = FontWeight.Bold
-        )
-
-        Text(
-          text = "በአንድ ንክኪ ይሙሉ / ያስተካክሉ",
-          color = GahwaTextSecondary,
-          fontSize = 12.sp
+          fontSize = 15.sp,
+          fontWeight = FontWeight.Bold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f)
         )
       }
     }
@@ -545,28 +506,41 @@ fun StockAndProfitTabContent(
           modifier = Modifier
             .fillMaxWidth()
             .padding(14.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
             Text(
-              text = "የጥሬ ዕቃ ክምችት ሰንጠረዥ (Inventory Table)",
+              text = "የጥሬ ዕቃ ክምችት ሰንጠረዥ",
               color = HbDarkRoast,
               fontSize = 14.sp,
-              fontWeight = FontWeight.Bold
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
             )
             Text(
-              text = "ጥሬ ዕቃዎችን (ቡና፣ ወተት፣ ስኳር ወዘተ) ለመጨመር እና ለማስተካከል",
+              text = "ጥሬ ዕቃዎችን (ቡና፣ ወተት፣ ስኳር ወዘተ) ያስተዳድሩ",
               color = HbCaramel,
-              fontSize = 11.5.sp
+              fontSize = 11.5.sp,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
             )
           }
-          Button(
-            onClick = { selectedSubTab = 1 },
-            colors = ButtonDefaults.buttonColors(containerColor = HbCaramel, contentColor = HbFrothWhite),
-            shape = RoundedCornerShape(10.dp)
-          ) {
-            Text("ወደ ሰንጠረዥ ሂድ", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+          IconButton(onClick = { selectedSubTab = 1 }) {
+            Box(
+              modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(HbCaramel),
+              contentAlignment = Alignment.Center
+            ) {
+              Icon(
+                Icons.Default.Inventory,
+                contentDescription = "Open Inventory Table",
+                tint = HbFrothWhite,
+                modifier = Modifier.size(19.dp)
+              )
+            }
           }
         }
       }
@@ -716,14 +690,17 @@ private fun FinancialMetricsGrid(
       Column(modifier = Modifier.padding(14.dp)) {
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
           Text(
             text = "የተገኘ ጠቅላላ ትርፍ",
             color = GahwaTextPrimary,
             fontSize = 12.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
           )
           Box(
             modifier = Modifier
@@ -735,7 +712,9 @@ private fun FinancialMetricsGrid(
               text = "+${String.format(java.util.Locale.US, "%.1f", profitSummary.profitMarginPercent)}%",
               color = Color(0xFF15803D),
               fontSize = 11.sp,
-              fontWeight = FontWeight.ExtraBold
+              fontWeight = FontWeight.ExtraBold,
+              maxLines = 1,
+              softWrap = false
             )
           }
         }
@@ -745,8 +724,11 @@ private fun FinancialMetricsGrid(
         Text(
           text = "${profitSummary.grossProfit.toInt()} ETB",
           color = Color(0xFF15803D),
-          fontSize = 20.sp,
-          fontWeight = FontWeight.ExtraBold
+          fontSize = 19.sp,
+          fontWeight = FontWeight.ExtraBold,
+          maxLines = 1,
+          softWrap = false,
+          overflow = TextOverflow.Ellipsis
         )
 
         Spacer(modifier = Modifier.height(4.dp))
@@ -754,7 +736,9 @@ private fun FinancialMetricsGrid(
         Text(
           text = "የትርፍ ምጣኔ ከሽያጭ ገቢ",
           color = GahwaTextMuted,
-          fontSize = 11.sp
+          fontSize = 11.sp,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
         )
       }
     }
@@ -770,14 +754,17 @@ private fun FinancialMetricsGrid(
       Column(modifier = Modifier.padding(14.dp)) {
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
           Text(
             text = "የሽያጭ ገቢ",
             color = GahwaTextPrimary,
             fontSize = 12.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
           )
           Icon(
             imageVector = Icons.Default.Payments,
@@ -792,8 +779,11 @@ private fun FinancialMetricsGrid(
         Text(
           text = "${profitSummary.totalRevenue.toInt()} ETB",
           color = HbDarkRoast,
-          fontSize = 20.sp,
-          fontWeight = FontWeight.ExtraBold
+          fontSize = 19.sp,
+          fontWeight = FontWeight.ExtraBold,
+          maxLines = 1,
+          softWrap = false,
+          overflow = TextOverflow.Ellipsis
         )
 
         Spacer(modifier = Modifier.height(4.dp))
@@ -802,7 +792,9 @@ private fun FinancialMetricsGrid(
           text = "ወጪ (COGS): ${profitSummary.totalCostOfGoodsSold.toInt()} ETB",
           color = Color(0xFFB91C1C),
           fontSize = 11.sp,
-          fontWeight = FontWeight.Medium
+          fontWeight = FontWeight.Medium,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
         )
       }
     }
@@ -820,7 +812,9 @@ private fun FinancialMetricsGrid(
           text = "በክምችት ያለ ሀብት (በወጪ)",
           color = GahwaTextPrimary,
           fontSize = 12.sp,
-          fontWeight = FontWeight.Bold
+          fontWeight = FontWeight.Bold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
         )
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -829,7 +823,10 @@ private fun FinancialMetricsGrid(
           text = "${profitSummary.totalInventoryValue.toInt()} ETB",
           color = HbCaramel,
           fontSize = 18.sp,
-          fontWeight = FontWeight.ExtraBold
+          fontWeight = FontWeight.ExtraBold,
+          maxLines = 1,
+          softWrap = false,
+          overflow = TextOverflow.Ellipsis
         )
 
         Spacer(modifier = Modifier.height(4.dp))
@@ -837,7 +834,9 @@ private fun FinancialMetricsGrid(
         Text(
           text = "የሚጠበቅ ትርፍ: +${profitSummary.potentialInventoryProfit.toInt()} ETB",
           color = GahwaTextMuted,
-          fontSize = 11.sp
+          fontSize = 11.sp,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
         )
       }
     }
@@ -855,7 +854,9 @@ private fun FinancialMetricsGrid(
           text = "የሙሉ ክምችት የመሸጫ ዋጋ",
           color = GahwaTextPrimary,
           fontSize = 12.sp,
-          fontWeight = FontWeight.Bold
+          fontWeight = FontWeight.Bold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
         )
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -864,7 +865,10 @@ private fun FinancialMetricsGrid(
           text = "${profitSummary.potentialInventoryRevenue.toInt()} ETB",
           color = HbDarkRoast,
           fontSize = 18.sp,
-          fontWeight = FontWeight.ExtraBold
+          fontWeight = FontWeight.ExtraBold,
+          maxLines = 1,
+          softWrap = false,
+          overflow = TextOverflow.Ellipsis
         )
 
         Spacer(modifier = Modifier.height(4.dp))
@@ -872,7 +876,9 @@ private fun FinancialMetricsGrid(
         Text(
           text = "ጠቅላላ የተሸጡ: ${profitSummary.totalItemsSold} ዕቃዎች",
           color = GahwaTextMuted,
-          fontSize = 11.sp
+          fontSize = 11.sp,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
         )
       }
     }
@@ -1003,6 +1009,8 @@ private fun MenuItemStockCard(
           )
         }
 
+        Spacer(modifier = Modifier.width(8.dp))
+
         // Status Badge
         Box(
           modifier = Modifier
@@ -1014,7 +1022,9 @@ private fun MenuItemStockCard(
             text = statusLabel,
             color = statusTextColor,
             fontSize = 11.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
           )
         }
       }
@@ -1046,27 +1056,31 @@ private fun MenuItemStockCard(
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
           ) {
             FinancialStatCell(
-              label = "የመሸጫ ዋጋ",
+              label = "ዋጋ",
               value = "${item.price.toInt()} ETB",
-              valueColor = HbDarkRoast
+              valueColor = HbDarkRoast,
+              modifier = Modifier.weight(1f)
             )
             FinancialStatCell(
-              label = "የአንዱ ወጪ (Cost)",
+              label = "ወጪ",
               value = "${item.costPrice.toInt()} ETB",
-              valueColor = Color(0xFFB91C1C)
+              valueColor = Color(0xFFB91C1C),
+              modifier = Modifier.weight(1f)
             )
             FinancialStatCell(
-              label = "የአንዱ ትርፍ",
-              value = "+${item.unitProfit.toInt()} ETB",
-              valueColor = Color(0xFF15803D)
+              label = "ትርፍ",
+              value = "+${item.unitProfit.toInt()}",
+              valueColor = Color(0xFF15803D),
+              modifier = Modifier.weight(1f)
             )
             FinancialStatCell(
-              label = "የትርፍ ምጣኔ",
+              label = "ምጣኔ",
               value = "${item.profitMarginPercent.toInt()}%",
-              valueColor = Color(0xFF15803D)
+              valueColor = Color(0xFF15803D),
+              modifier = Modifier.weight(1f)
             )
           }
 
@@ -1075,63 +1089,78 @@ private fun MenuItemStockCard(
           // Realized Sales & Profit
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
           ) {
             Text(
-              text = "የተሸጠው: ${stockProfit.quantitySold} እቃዎች (ገቢ: ${stockProfit.revenueGenerated.toInt()} ETB)",
+              text = "የተሸጠ: ${stockProfit.quantitySold} • ${stockProfit.revenueGenerated.toInt()} ETB",
               color = GahwaTextMuted,
-              fontSize = 11.5.sp
+              fontSize = 11.5.sp,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f)
             )
 
             Text(
-              text = "የተገኘ ትርፍ: +${stockProfit.realizedProfit.toInt()} ETB",
+              text = "+${stockProfit.realizedProfit.toInt()} ETB",
               color = Color(0xFF15803D),
               fontSize = 12.5.sp,
-              fontWeight = FontWeight.ExtraBold
+              fontWeight = FontWeight.ExtraBold,
+              maxLines = 1,
+              softWrap = false
             )
           }
         }
       }
 
-      Spacer(modifier = Modifier.height(12.dp))
+      Spacer(modifier = Modifier.height(8.dp))
 
-      // Bottom Row: Open Stock Table Shortcut & Cost/Availability Edit Button
+      // Bottom Row: Crisp symbol-only actions (Stock Table shortcut & Edit Cost/Availability)
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically
       ) {
-        OutlinedButton(
+        IconButton(
           onClick = onOpenStockTable,
-          shape = RoundedCornerShape(10.dp),
-          border = BorderStroke(1.dp, GahwaSolidCardBorder),
           modifier = Modifier.testTag("open_stock_table_${item.id}")
         ) {
-          Icon(Icons.Default.Inventory, contentDescription = null, tint = HbDarkRoast, modifier = Modifier.size(14.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text = if (linkedIngredients.isNotEmpty()) "ክምችት አስተካክል" else "የጥሬ ዕቃ ሰንጠረዥ",
-            color = HbDarkRoast,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Bold
-          )
+          Box(
+            modifier = Modifier
+              .size(36.dp)
+              .clip(RoundedCornerShape(10.dp))
+              .background(HbWarmCream)
+              .border(1.dp, GahwaSolidCardBorder, RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center
+          ) {
+            Icon(
+              imageVector = Icons.Default.Inventory,
+              contentDescription = "Open Inventory Table",
+              tint = HbDarkRoast,
+              modifier = Modifier.size(18.dp)
+            )
+          }
         }
 
-        // Manage Cost & Availability Button
-        Button(
+        Spacer(modifier = Modifier.width(6.dp))
+
+        IconButton(
           onClick = onEditCost,
-          colors = ButtonDefaults.buttonColors(
-            containerColor = HbCaramel,
-            contentColor = HbFrothWhite
-          ),
-          shape = RoundedCornerShape(10.dp),
           modifier = Modifier.testTag("manage_stock_${item.id}")
         ) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Edit, contentDescription = "Edit cost", modifier = Modifier.size(14.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(text = "ወጪ / አቅርቦት", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+          Box(
+            modifier = Modifier
+              .size(36.dp)
+              .clip(RoundedCornerShape(10.dp))
+              .background(HbCaramel),
+            contentAlignment = Alignment.Center
+          ) {
+            Icon(
+              imageVector = Icons.Default.Edit,
+              contentDescription = "Edit ${item.name} cost and availability",
+              tint = HbFrothWhite,
+              modifier = Modifier.size(18.dp)
+            )
           }
         }
       }
@@ -1143,11 +1172,27 @@ private fun MenuItemStockCard(
 private fun FinancialStatCell(
   label: String,
   value: String,
-  valueColor: Color
+  valueColor: Color,
+  modifier: Modifier = Modifier
 ) {
-  Column(horizontalAlignment = Alignment.CenterHorizontally) {
-    Text(text = label, color = GahwaTextMuted, fontSize = 10.5.sp)
-    Text(text = value, color = valueColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+  Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier) {
+    Text(
+      text = label,
+      color = GahwaTextMuted,
+      fontSize = 10.5.sp,
+      maxLines = 1,
+      softWrap = false,
+      overflow = TextOverflow.Ellipsis
+    )
+    Text(
+      text = value,
+      color = valueColor,
+      fontSize = 12.sp,
+      fontWeight = FontWeight.Bold,
+      maxLines = 1,
+      softWrap = false,
+      overflow = TextOverflow.Ellipsis
+    )
   }
 }
 
