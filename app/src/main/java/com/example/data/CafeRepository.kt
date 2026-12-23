@@ -440,8 +440,8 @@ class CafeRepository {
           (merged + unsaved).sortedByDescending { it.timestamp }
         }
       } else {
-        // Commercial production mode: starts clean with zero sample orders
-        _orders.value = emptyList()
+        // Commercial production mode: purge only seed_ entries without clobbering already-arrived remote orders
+        _orders.update { current -> current.filterNot { it.id.startsWith("seed_") } }
       }
 
       // Collect pending sync count
@@ -608,7 +608,7 @@ class CafeRepository {
   private val _syncStatus = MutableStateFlow(CloudSyncStatus.LOCAL_ONLY)
   val syncStatus: StateFlow<CloudSyncStatus> = _syncStatus.asStateFlow()
 
-  private val _syncMessage = MutableStateFlow("Local Database Active (Offline Mode)")
+  private val _syncMessage = MutableStateFlow("Offline Mode • ከመስመር ውጪ")
   val syncMessage: StateFlow<String> = _syncMessage.asStateFlow()
 
   private val _lastSyncedTime = MutableStateFlow<Long?>(null)
@@ -1028,6 +1028,17 @@ class CafeRepository {
     }
   }
 
+  fun refreshOrdersFromCloud(onComplete: ((Int) -> Unit)? = null) {
+    val sync = firebaseSync
+    if (sync == null) {
+      onComplete?.invoke(_orders.value.size)
+      return
+    }
+    sync.refreshOrdersFromCloud { fetchedCount ->
+      onComplete?.invoke(fetchedCount)
+    }
+  }
+
   fun connectCloudSyncWithGoogle(
     context: Context,
     onSuccess: () -> Unit,
@@ -1044,7 +1055,7 @@ class CafeRepository {
       },
       onError = onError,
       coroutineScope = coroutineScope
-    ) ?: onError("Firebase is initializing...")
+    ) ?: onError("እባክዎ ትንሽ ይጠብቁ • Service is starting up. Please try again.")
   }
 
   fun attachFirebaseSyncServiceForTesting(service: FirebaseSyncService) {
@@ -1349,7 +1360,7 @@ class CafeRepository {
   ) {
     val sync = firebaseSync
     if (sync == null) {
-      onError("Firebase is initializing...")
+      onError("እባክዎ ትንሽ ይጠብቁ • Service is starting up. Please try again.")
       return
     }
     sync.signInWithGoogle(
@@ -1503,7 +1514,7 @@ class CafeRepository {
 
     val sync = firebaseSync
     if (sync == null) {
-      onError("Firebase is initializing...")
+      onError("እባክዎ ትንሽ ይጠብቁ • Service is starting up. Please try again.")
       return
     }
     sync.signInWithGoogle(

@@ -380,4 +380,125 @@ class RevenueAnalyticsTest {
     repo.dismissLowStockAlert(softDrinkAlert.id)
     assertTrue(repo.activeLowStockAlerts.value.none { it.id == softDrinkAlert.id })
   }
+
+  @Test
+  fun `calculateCurrentMonthTrend and calculateCurrentYearTrend use exact calendar windows and include PAID orders`() {
+    val cal = java.util.Calendar.getInstance().apply {
+      set(2026, java.util.Calendar.DECEMBER, 20, 12, 0, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val nowMs = cal.timeInMillis
+    val decFirstMs = java.util.Calendar.getInstance().apply {
+      set(2026, java.util.Calendar.DECEMBER, 1, 10, 0, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val novMs = java.util.Calendar.getInstance().apply {
+      set(2026, java.util.Calendar.NOVEMBER, 15, 10, 0, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val janMs = java.util.Calendar.getInstance().apply {
+      set(2026, java.util.Calendar.JANUARY, 5, 10, 0, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val prevYearMs = java.util.Calendar.getInstance().apply {
+      set(2025, java.util.Calendar.DECEMBER, 31, 20, 0, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    val todayOrder = CafeOrder(
+      id = "t1", orderNumber = 1, tableNumber = 1, tableLocation = "Main", waiterName = "A",
+      timeAgo = "now", items = listOf(OrderItem("m1", "Coffee", 1, 100.0)),
+      status = OrderStatus.SERVED, timestamp = nowMs, cashierVerified = true
+    )
+    // PAID but cashierVerified = false must still count
+    val dec1Paid = todayOrder.copy(
+      id = "d1", orderNumber = 2, timestamp = decFirstMs,
+      items = listOf(OrderItem("m1", "Coffee", 1, 200.0)),
+      cashierVerified = false, paymentStatus = com.example.model.PaymentStatus.PAID
+    )
+    val novOrder = todayOrder.copy(
+      id = "n1", orderNumber = 3, timestamp = novMs,
+      items = listOf(OrderItem("m1", "Coffee", 1, 300.0))
+    )
+    val janOrder = todayOrder.copy(
+      id = "j1", orderNumber = 4, timestamp = janMs,
+      items = listOf(OrderItem("m1", "Coffee", 1, 400.0))
+    )
+    val lastYearOrder = todayOrder.copy(
+      id = "ly1", orderNumber = 5, timestamp = prevYearMs,
+      items = listOf(OrderItem("m1", "Coffee", 1, 900.0))
+    )
+
+    val all = listOf(todayOrder, dec1Paid, novOrder, janOrder, lastYearOrder)
+
+    val monthPts = RevenueAnalytics.calculateCurrentMonthTrend(all, nowMillis = nowMs)
+    assertEquals(20, monthPts.size)
+    assertEquals(300.0, monthPts.sumOf { it.totalRevenue }, 0.001)
+    assertEquals(200.0, monthPts.first().totalRevenue, 0.001)
+    assertEquals(100.0, monthPts.last().totalRevenue, 0.001)
+
+    val yearPts = RevenueAnalytics.calculateCurrentYearTrend(all, nowMillis = nowMs)
+    assertEquals(12, yearPts.size)
+    assertEquals(1000.0, yearPts.sumOf { it.totalRevenue }, 0.001)
+    assertEquals(400.0, yearPts.first().totalRevenue, 0.001)
+    assertEquals(300.0, yearPts[10].totalRevenue, 0.001) // November
+    assertEquals(300.0, yearPts.last().totalRevenue, 0.001) // December
+  }
+
+  @Test
+  fun `calculateCafeProfitChartData keeps past orders in Monthly and Yearly tabs while Daily stays today only`() {
+    val nowCal = java.util.Calendar.getInstance()
+    val nowMs = nowCal.timeInMillis
+    val sameMonthPastMs = java.util.Calendar.getInstance().apply {
+      set(java.util.Calendar.DAY_OF_MONTH, 1)
+      set(java.util.Calendar.HOUR_OF_DAY, 0)
+      set(java.util.Calendar.MINUTE, 30)
+      set(java.util.Calendar.SECOND, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val janPastMs = java.util.Calendar.getInstance().apply {
+      set(java.util.Calendar.DAY_OF_YEAR, 1)
+      set(java.util.Calendar.HOUR_OF_DAY, 1)
+      set(java.util.Calendar.MINUTE, 0)
+      set(java.util.Calendar.SECOND, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    val todayOrder = CafeOrder(
+      id = "pc_t", orderNumber = 1, tableNumber = 1, tableLocation = "Main", waiterName = "A",
+      timeAgo = "now", items = listOf(OrderItem("m1", "coffee (ቡና)", 1, 100.0, unitCost = 40.0)),
+      status = OrderStatus.SERVED, timestamp = nowMs, cashierVerified = true,
+      totalSalePrice = 100.0, cogs = 40.0, netProfit = 60.0
+    )
+    val monthEarlier = todayOrder.copy(
+      id = "pc_m", orderNumber = 2, timestamp = sameMonthPastMs,
+      totalSalePrice = 200.0, cogs = 80.0, netProfit = 120.0
+    )
+    val yearEarlier = todayOrder.copy(
+      id = "pc_y", orderNumber = 3, timestamp = janPastMs,
+      totalSalePrice = 300.0, cogs = 120.0, netProfit = 180.0
+    )
+
+    val list = if (nowCal.get(java.util.Calendar.DAY_OF_MONTH) == 1) {
+      listOf(todayOrder)
+    } else if (nowCal.get(java.util.Calendar.MONTH) == java.util.Calendar.JANUARY) {
+      listOf(todayOrder, monthEarlier)
+    } else {
+      listOf(todayOrder, monthEarlier, yearEarlier)
+    }
+
+    val daily = com.example.ui.screens.calculateCafeProfitChartData(list, emptyList(), com.example.ui.screens.IncomeTimeframe.DAILY)
+    val monthly = com.example.ui.screens.calculateCafeProfitChartData(list, emptyList(), com.example.ui.screens.IncomeTimeframe.MONTHLY)
+    val yearly = com.example.ui.screens.calculateCafeProfitChartData(list, emptyList(), com.example.ui.screens.IncomeTimeframe.YEARLY)
+
+    assertTrue(daily.totalProfit >= 60.0)
+    assertTrue(monthly.totalProfit >= daily.totalProfit)
+    assertTrue(yearly.totalProfit >= monthly.totalProfit)
+    if (nowCal.get(java.util.Calendar.DAY_OF_MONTH) > 1) {
+      assertEquals(180.0, monthly.totalProfit, 0.001)
+    }
+    if (nowCal.get(java.util.Calendar.MONTH) > java.util.Calendar.JANUARY) {
+      assertEquals(360.0, yearly.totalProfit, 0.001)
+    }
+  }
 }

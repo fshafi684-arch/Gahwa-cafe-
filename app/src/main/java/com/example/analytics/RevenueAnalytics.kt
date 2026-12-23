@@ -2,6 +2,7 @@ package com.example.analytics
 
 import com.example.model.CafeOrder
 import com.example.model.OrderStatus
+import com.example.model.PaymentStatus
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -26,9 +27,11 @@ data class TrendPoint(
 )
 
 enum class TrendTimeframe(val label: String, val amharic: String) {
-  DAILY("Daily (7 Days)", "የዕለት ገበታ"),
-  WEEKLY("Weekly (4 Weeks)", "የሳምንት ገበታ"),
-  HOURLY("Hourly (Today)", "የዛሬ ሰዓት")
+  HOURLY("Hourly (Today)", "የዛሬ ሰዓት"),
+  DAILY("7 Days", "የ7 ቀን ገበታ"),
+  WEEKLY("4 Weeks", "የ4 ሳምንት"),
+  MONTHLY("Month (Calendar)", "ወርሃዊ ገበታ"),
+  YEARLY("Year (Calendar)", "ዓመታዊ ገበታ")
 }
 
 enum class ChartType(val label: String, val amharic: String) {
@@ -68,15 +71,22 @@ object RevenueAnalytics {
 
   private val dayFormat = SimpleDateFormat("EEE", Locale.US)
   private val monthDayFormat = SimpleDateFormat("MMM d", Locale.US)
+  private val monthShortFormat = SimpleDateFormat("MMM", Locale.US)
+  private val monthYearFormat = SimpleDateFormat("MMM yyyy", Locale.US)
   private val fullDateFormat = SimpleDateFormat("EEEE, MMM d, yyyy", Locale.US)
   private val hourFormat = SimpleDateFormat("HH:mm", Locale.US)
+
+  /**
+   * Shared revenue eligibility rule across all reporting views and charts.
+   */
+  fun isRevenueEligible(order: CafeOrder): Boolean =
+    order.cashierVerified || order.paymentStatus == PaymentStatus.PAID
 
   /**
    * Daily trend for the past [daysCount] days (default 7 days).
    */
   fun calculateDailyTrend(orders: List<CafeOrder>, daysCount: Int = 7): List<TrendPoint> {
-    // Only update analytics after cashier has verified payment
-    val verifiedOrders = orders.filter { it.cashierVerified }
+    val verifiedOrders = orders.filter(::isRevenueEligible)
     val calendar = Calendar.getInstance()
     // Reset to end of current day (23:59:59.999)
     calendar.set(Calendar.HOUR_OF_DAY, 23)
@@ -146,7 +156,7 @@ object RevenueAnalytics {
    * Weekly trend for the past [weeksCount] weeks (default 4 weeks).
    */
   fun calculateWeeklyTrend(orders: List<CafeOrder>, weeksCount: Int = 4): List<TrendPoint> {
-    val verifiedOrders = orders.filter { it.cashierVerified }
+    val verifiedOrders = orders.filter(::isRevenueEligible)
     val points = mutableListOf<TrendPoint>()
 
     for (w in (weeksCount - 1) downTo 0) {
@@ -209,7 +219,7 @@ object RevenueAnalytics {
    * Hourly trend for today's orders grouped into 2-hour segments.
    */
   fun calculateHourlyTrend(orders: List<CafeOrder>): List<TrendPoint> {
-    val verifiedOrders = orders.filter { it.cashierVerified }
+    val verifiedOrders = orders.filter(::isRevenueEligible)
     val todayCal = Calendar.getInstance()
     todayCal.set(Calendar.HOUR_OF_DAY, 0)
     todayCal.set(Calendar.MINUTE, 0)
@@ -278,6 +288,128 @@ object RevenueAnalytics {
   }
 
   /**
+   * Daily trend for the exact current calendar month (1st of month -> end of today).
+   */
+  fun calculateCurrentMonthTrend(
+    orders: List<CafeOrder>,
+    nowMillis: Long = System.currentTimeMillis()
+  ): List<TrendPoint> {
+    val verifiedOrders = orders.filter(::isRevenueEligible)
+    val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+    val year = nowCal.get(Calendar.YEAR)
+    val month = nowCal.get(Calendar.MONTH)
+    val todayDayOfMonth = nowCal.get(Calendar.DAY_OF_MONTH)
+
+    val points = mutableListOf<TrendPoint>()
+    for (day in 1..todayDayOfMonth) {
+      val dayCal = Calendar.getInstance().apply {
+        set(year, month, day, 0, 0, 0)
+        set(Calendar.MILLISECOND, 0)
+      }
+      val startMillis = dayCal.timeInMillis
+      dayCal.set(Calendar.HOUR_OF_DAY, 23)
+      dayCal.set(Calendar.MINUTE, 59)
+      dayCal.set(Calendar.SECOND, 59)
+      dayCal.set(Calendar.MILLISECOND, 999)
+      val endMillis = dayCal.timeInMillis
+
+      val date = Date(startMillis)
+      val shortLabel = if (day == todayDayOfMonth) "Today" else "$day"
+      val label = if (day == todayDayOfMonth) {
+        "Today (${monthDayFormat.format(date)})"
+      } else {
+        "${dayFormat.format(date)} ${monthDayFormat.format(date)}"
+      }
+      val dayOrders = verifiedOrders.filter { it.timestamp in startMillis..endMillis }
+      val totalRev = dayOrders.sumOf { it.total }
+      val dineInOrders = dayOrders.filter { !it.isTakeaway }
+      val takeawayOrders = dayOrders.filter { it.isTakeaway }
+      val count = dayOrders.size
+
+      points.add(
+        TrendPoint(
+          id = "cal_day_$day",
+          label = label,
+          shortLabel = shortLabel,
+          fullDate = fullDateFormat.format(date),
+          totalRevenue = totalRev,
+          dineInRevenue = dineInOrders.sumOf { it.total },
+          takeawayRevenue = takeawayOrders.sumOf { it.total },
+          takeawayFees = takeawayOrders.sumOf { it.takeawayFee },
+          ordersCount = count,
+          dineInCount = dineInOrders.size,
+          takeawayCount = takeawayOrders.size,
+          avgOrderValue = if (count > 0) totalRev / count else 0.0
+        )
+      )
+    }
+    return points
+  }
+
+  /**
+   * Monthly trend for the exact current calendar year (Jan -> current month).
+   */
+  fun calculateCurrentYearTrend(
+    orders: List<CafeOrder>,
+    nowMillis: Long = System.currentTimeMillis()
+  ): List<TrendPoint> {
+    val verifiedOrders = orders.filter(::isRevenueEligible)
+    val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+    val year = nowCal.get(Calendar.YEAR)
+    val currentMonth = nowCal.get(Calendar.MONTH)
+    val todayEndMillis = Calendar.getInstance().apply {
+      timeInMillis = nowMillis
+      set(Calendar.HOUR_OF_DAY, 23)
+      set(Calendar.MINUTE, 59)
+      set(Calendar.SECOND, 59)
+      set(Calendar.MILLISECOND, 999)
+    }.timeInMillis
+
+    val points = mutableListOf<TrendPoint>()
+    for (m in Calendar.JANUARY..currentMonth) {
+      val monthCal = Calendar.getInstance().apply {
+        set(year, m, 1, 0, 0, 0)
+        set(Calendar.MILLISECOND, 0)
+      }
+      val startMillis = monthCal.timeInMillis
+      val maxDay = monthCal.getActualMaximum(Calendar.DAY_OF_MONTH)
+      monthCal.set(Calendar.DAY_OF_MONTH, maxDay)
+      monthCal.set(Calendar.HOUR_OF_DAY, 23)
+      monthCal.set(Calendar.MINUTE, 59)
+      monthCal.set(Calendar.SECOND, 59)
+      monthCal.set(Calendar.MILLISECOND, 999)
+      val endMillis = minOf(monthCal.timeInMillis, todayEndMillis)
+
+      val date = Date(startMillis)
+      val shortLabel = monthShortFormat.format(date)
+      val label = monthYearFormat.format(date)
+      val monthOrders = verifiedOrders.filter { it.timestamp in startMillis..endMillis }
+      val totalRev = monthOrders.sumOf { it.total }
+      val dineInOrders = monthOrders.filter { !it.isTakeaway }
+      val takeawayOrders = monthOrders.filter { it.isTakeaway }
+      val count = monthOrders.size
+
+      points.add(
+        TrendPoint(
+          id = "cal_month_${year}_$m",
+          label = label,
+          shortLabel = shortLabel,
+          fullDate = if (m == currentMonth) "$label (Month to Date)" else label,
+          totalRevenue = totalRev,
+          dineInRevenue = dineInOrders.sumOf { it.total },
+          takeawayRevenue = takeawayOrders.sumOf { it.total },
+          takeawayFees = takeawayOrders.sumOf { it.takeawayFee },
+          ordersCount = count,
+          dineInCount = dineInOrders.size,
+          takeawayCount = takeawayOrders.size,
+          avgOrderValue = if (count > 0) totalRev / count else 0.0
+        )
+      )
+    }
+    return points
+  }
+
+  /**
    * Computes executive KPI summary across the selected points.
    */
   fun calculateSummary(points: List<TrendPoint>, allOrders: List<CafeOrder>): RevenueDashboardSummary {
@@ -329,7 +461,7 @@ object RevenueAnalytics {
    * Computes category sales distribution for D3/Recharts pie/donut rendering.
    */
   fun calculateCategoryDistribution(orders: List<CafeOrder>): List<CategoryBreakdownSlice> {
-    val verifiedOrders = orders.filter { it.cashierVerified }
+    val verifiedOrders = orders.filter(::isRevenueEligible)
     var coffeeRev = 0.0
     var coffeeCount = 0
     var foodRev = 0.0

@@ -447,32 +447,80 @@ internal fun TransactionsReportTab(
           modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp)
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           FilterChip(
             selected = serviceFilter == "ALL",
             onClick = { serviceFilter = "ALL" },
-            label = { Text("ሁሉም • All (${snapshot.transactions.size})", maxLines = 1, softWrap = false, fontSize = 11.sp) },
-            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = HbWarmCream, selectedLabelColor = HbDarkRoast)
+            label = { Text("ሁሉም • All (${snapshot.transactions.size})", maxLines = 1, softWrap = false, fontSize = 11.5.sp) },
+            shape = RoundedCornerShape(12.dp),
+            border = FilterChipDefaults.filterChipBorder(
+              enabled = true,
+              selected = serviceFilter == "ALL",
+              borderColor = CardBorder,
+              selectedBorderColor = HbDarkRoast
+            ),
+            colors = FilterChipDefaults.filterChipColors(
+              selectedContainerColor = HbDarkRoast,
+              selectedLabelColor = HbFrothWhite,
+              containerColor = HbWarmCream,
+              labelColor = HbDarkRoast
+            )
           )
           FilterChip(
             selected = serviceFilter == "DINE_IN",
             onClick = { serviceFilter = if (serviceFilter == "DINE_IN") "ALL" else "DINE_IN" },
-            label = { Text("ውስጥ • Dine-in", maxLines = 1, softWrap = false, fontSize = 11.sp) },
-            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = HbWarmCream, selectedLabelColor = HbDarkRoast)
+            label = { Text("ውስጥ • Dine-in", maxLines = 1, softWrap = false, fontSize = 11.5.sp) },
+            shape = RoundedCornerShape(12.dp),
+            border = FilterChipDefaults.filterChipBorder(
+              enabled = true,
+              selected = serviceFilter == "DINE_IN",
+              borderColor = CardBorder,
+              selectedBorderColor = HbDarkRoast
+            ),
+            colors = FilterChipDefaults.filterChipColors(
+              selectedContainerColor = HbDarkRoast,
+              selectedLabelColor = HbFrothWhite,
+              containerColor = HbWarmCream,
+              labelColor = HbDarkRoast
+            )
           )
           FilterChip(
             selected = serviceFilter == "TAKEAWAY",
             onClick = { serviceFilter = if (serviceFilter == "TAKEAWAY") "ALL" else "TAKEAWAY" },
-            label = { Text("መውሰጃ • Takeaway", maxLines = 1, softWrap = false, fontSize = 11.sp) },
-            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = HbWarmCream, selectedLabelColor = HbDarkRoast)
+            label = { Text("መውሰጃ • Takeaway", maxLines = 1, softWrap = false, fontSize = 11.5.sp) },
+            shape = RoundedCornerShape(12.dp),
+            border = FilterChipDefaults.filterChipBorder(
+              enabled = true,
+              selected = serviceFilter == "TAKEAWAY",
+              borderColor = CardBorder,
+              selectedBorderColor = HbDarkRoast
+            ),
+            colors = FilterChipDefaults.filterChipColors(
+              selectedContainerColor = HbDarkRoast,
+              selectedLabelColor = HbFrothWhite,
+              containerColor = HbWarmCream,
+              labelColor = HbDarkRoast
+            )
           )
           PaymentMethod.entries.forEach { method ->
             FilterChip(
               selected = paymentFilter == method,
               onClick = { paymentFilter = if (paymentFilter == method) null else method },
-              label = { Text("${method.amharic} • ${method.brandLabel}", maxLines = 1, softWrap = false, fontSize = 11.sp) },
-              colors = FilterChipDefaults.filterChipColors(selectedContainerColor = HbCaramel, selectedLabelColor = HbFrothWhite)
+              label = { Text("${method.amharic} • ${method.brandLabel}", maxLines = 1, softWrap = false, fontSize = 11.5.sp) },
+              shape = RoundedCornerShape(12.dp),
+              border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = paymentFilter == method,
+                borderColor = CardBorder,
+                selectedBorderColor = HbCaramel
+              ),
+              colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = HbCaramel,
+                selectedLabelColor = HbFrothWhite,
+                containerColor = CardSurface,
+                labelColor = HbDarkRoast
+              )
             )
           }
         }
@@ -659,7 +707,9 @@ internal fun BestMenusReportTab(snapshot: FullReportSnapshot) {
   ) {
     item {
       Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
@@ -672,13 +722,31 @@ internal fun BestMenusReportTab(snapshot: FullReportSnapshot) {
           softWrap = false
         )
         MenuSortMode.entries.forEach { mode ->
+          val selected = sortMode == mode
           FilterChip(
-            selected = sortMode == mode,
+            selected = selected,
             onClick = { sortMode = mode },
-            label = { Text("${mode.titleAm} (${mode.titleEn})", maxLines = 1, softWrap = false, fontSize = 11.sp) },
+            label = {
+              Text(
+                text = "${mode.titleAm} • ${mode.titleEn}",
+                maxLines = 1,
+                softWrap = false,
+                fontSize = 11.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+              )
+            },
+            shape = RoundedCornerShape(12.dp),
+            border = FilterChipDefaults.filterChipBorder(
+              enabled = true,
+              selected = selected,
+              borderColor = CardBorder,
+              selectedBorderColor = HbCaramel
+            ),
             colors = FilterChipDefaults.filterChipColors(
               selectedContainerColor = HbCaramel,
-              selectedLabelColor = HbFrothWhite
+              selectedLabelColor = HbFrothWhite,
+              containerColor = HbWarmCream,
+              labelColor = HbDarkRoast
             )
           )
         }

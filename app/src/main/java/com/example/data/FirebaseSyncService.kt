@@ -96,7 +96,7 @@ class FirebaseSyncService(
   private val _syncStatus = MutableStateFlow(CloudSyncStatus.LOCAL_ONLY)
   val syncStatus: StateFlow<CloudSyncStatus> = _syncStatus.asStateFlow()
 
-  private val _syncMessage = MutableStateFlow("Local Database Active")
+  private val _syncMessage = MutableStateFlow("Offline Mode • ከመስመር ውጪ")
   val syncMessage: StateFlow<String> = _syncMessage.asStateFlow()
 
   private val _lastSyncedTime = MutableStateFlow<Long?>(null)
@@ -166,7 +166,7 @@ class FirebaseSyncService(
       _currentUser.value = user
       if (user != null) {
         _syncStatus.value = CloudSyncStatus.CONNECTED
-        _syncMessage.value = "Connected to Firestore (${user.displayName ?: user.email ?: "Staff"})"
+        _syncMessage.value = "Synced • ${user.displayName ?: user.email ?: "Staff"}"
         attachOrdersListenerIfAuthenticated()
         attachBankDepositsListenerIfAuthenticated()
         attachServewareListenerIfAuthenticated()
@@ -183,7 +183,7 @@ class FirebaseSyncService(
         lastResolvedEmail = ""
         cachedUserCloudContext = null
         _syncStatus.value = CloudSyncStatus.LOCAL_ONLY
-        _syncMessage.value = "Local Mode (Sign in with Google to sync cloud)"
+        _syncMessage.value = "Sign in to sync • ለማገናኘት ይግቡ"
         stopRealtimeSync()
       }
     }
@@ -335,7 +335,7 @@ class FirebaseSyncService(
         Log.w(TAG, "Failed clearing credential state: ${e.message}")
       } finally {
         _syncStatus.value = CloudSyncStatus.LOCAL_ONLY
-        _syncMessage.value = "Signed out - Local storage active"
+        _syncMessage.value = "Signed out • ወጥተዋል"
         onComplete()
       }
     }
@@ -555,6 +555,142 @@ class FirebaseSyncService(
     attachBankDepositsListenerIfAuthenticated()
   }
 
+  fun refreshOrdersFromCloud(onComplete: ((Int) -> Unit)? = null) {
+    val callback = ordersCallback
+    val uid = auth.currentUser?.uid
+    if (uid == null) {
+      onComplete?.invoke(0)
+      return
+    }
+    attachOrdersListenerIfAuthenticated(forceRefresh = true)
+    scope.launch {
+      try {
+        val userCtx = fetchCurrentUserCloudContext(uid)
+        val cafeId = resolveEffectiveCafeId(userCtx)
+        if (cafeId.isBlank()) {
+          onComplete?.invoke(0)
+          return@launch
+        }
+        val isWideOrdersScope = userCtx != null &&
+          userCtx.approvalStatus == APPROVAL_STATUS_APPROVED &&
+          (userCtx.isManager || isCashierRoleString(userCtx.role) || isChefRoleString(userCtx.role))
+        val query = if (isWideOrdersScope) {
+          db.collection(COLLECTION_ORDERS).whereEqualTo("cafeId", cafeId)
+        } else {
+          db.collection(COLLECTION_ORDERS).whereEqualTo("userId", uid)
+        }
+        val snapshot = query.get().await()
+        val orders = snapshot.documents.mapNotNull { doc -> parseOrderDocument(doc, cafeId) }
+        if (orders.isNotEmpty() && callback != null) {
+          callback(orders)
+        }
+        onComplete?.invoke(orders.size)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.e(TAG, "Manual orders refresh failed: ${e.message}")
+        onComplete?.invoke(0)
+      }
+    }
+  }
+
+  private fun parseOrderDocument(doc: com.google.firebase.firestore.DocumentSnapshot, cafeId: String): CafeOrder? {
+    return try {
+      val docCafe = doc.getString("cafeId")?.let(::normalizeCafeCode).orEmpty()
+      if (docCafe.isNotBlank() && !docCafe.equals(cafeId, ignoreCase = true)) return null
+      val id = doc.getString("id")?.ifBlank { doc.id } ?: doc.id
+      doc.getString("userId")?.takeIf { it.isNotBlank() }?.let { owner ->
+        orderOwnerUids[id] = owner
+      }
+      val orderNumber = (doc.get("orderNumber") as? Number)?.toInt() ?: 100
+      val tableNumber = (doc.get("tableNumber") as? Number)?.toInt() ?: 1
+      val tableLocation = doc.getString("tableLocation") ?: "Main room"
+      val waiterName = doc.getString("waiterName") ?: "Staff"
+      val statusStr = doc.getString("status") ?: "PREPARING"
+      val status = OrderStatus.entries.firstOrNull { it.name == statusStr } ?: OrderStatus.PREPARING
+      val totalAmount = (doc.get("totalSalePrice") as? Number)?.toDouble()
+        ?: (doc.get("totalAmount") as? Number)?.toDouble()
+        ?: 0.0
+      val cogs = (doc.get("cogs") as? Number)?.toDouble() ?: 0.0
+      val netProfit = (doc.get("netProfit") as? Number)?.toDouble() ?: 0.0
+      val isTakeaway = doc.getBoolean("isTakeaway") ?: false
+      val takeawayFee = (doc.get("takeawayFee") as? Number)?.toDouble() ?: 0.0
+      val paymentStatusStr = doc.getString("paymentStatus") ?: "PENDING"
+      val paymentStatus = PaymentStatus.entries.firstOrNull { it.name == paymentStatusStr } ?: PaymentStatus.PENDING
+      val paymentMethodStr = doc.getString("paymentMethod")
+      val paymentMethod = paymentMethodStr?.let { raw ->
+        PaymentMethod.entries.firstOrNull { it.name == raw }
+      }
+      val amountTendered = (doc.get("amountTendered") as? Number)?.toDouble()
+      val changeGiven = (doc.get("changeGiven") as? Number)?.toDouble()
+      val transactionRef = doc.getString("transactionRef")
+      val bankTransferRef = doc.getString("bankTransferRef")
+      val paidAt = (doc.get("paidAt") as? Number)?.toLong()
+      val cashierVerified = doc.getBoolean("cashierVerified") ?: false
+      val cashierVerifiedBy = doc.getString("cashierVerifiedBy")
+      val cashierVerifiedAt = (doc.get("cashierVerifiedAt") as? Number)?.toLong()
+      val cashierVerMethodStr = doc.getString("cashierVerificationMethod")
+      val cashierVerificationMethod = cashierVerMethodStr?.let { raw ->
+        PaymentMethod.entries.firstOrNull { it.name == raw }
+      }
+      val cashierNote = doc.getString("cashierNote")
+      val timestamp = (doc.get("timestamp") as? Number)?.toLong() ?: System.currentTimeMillis()
+
+      val itemsList = (doc.get("items") as? List<*>)?.mapNotNull { itemRaw ->
+        val itemMap = itemRaw as? Map<*, *> ?: return@mapNotNull null
+        val menuItemId = itemMap["menuItemId"] as? String ?: ""
+        val name = itemMap["name"] as? String ?: "Item"
+        val quantity = (itemMap["quantity"] as? Number)?.toInt() ?: 1
+        val unitPrice = (itemMap["unitPrice"] as? Number)?.toDouble() ?: 0.0
+        val unitCost = (itemMap["unitCost"] as? Number)?.toDouble() ?: 0.0
+        val isPackaged = itemMap["isPackaged"] as? Boolean ?: false
+        val packagedQuantity = (itemMap["packagedQuantity"] as? Number)?.toInt() ?: 0
+        com.example.model.OrderItem(
+          menuItemId = menuItemId,
+          name = name,
+          quantity = quantity,
+          unitPrice = unitPrice,
+          unitCost = unitCost,
+          isPackaged = isPackaged,
+          packagedQuantity = packagedQuantity
+        )
+      } ?: emptyList()
+
+      CafeOrder(
+        id = id,
+        orderNumber = orderNumber,
+        tableNumber = tableNumber,
+        tableLocation = tableLocation,
+        waiterName = waiterName,
+        timeAgo = "just now",
+        items = itemsList,
+        status = status,
+        timestamp = timestamp,
+        isTakeaway = isTakeaway,
+        takeawayFee = takeawayFee,
+        paymentStatus = paymentStatus,
+        paymentMethod = paymentMethod,
+        amountTendered = amountTendered,
+        changeGiven = changeGiven,
+        transactionRef = transactionRef,
+        paidAt = paidAt,
+        cashierVerified = cashierVerified,
+        cashierVerifiedBy = cashierVerifiedBy,
+        cashierVerifiedAt = cashierVerifiedAt,
+        cashierVerificationMethod = cashierVerificationMethod,
+        cashierNote = cashierNote,
+        bankTransferRef = bankTransferRef,
+        isSyncedToCloud = true,
+        syncPending = false,
+        totalSalePrice = totalAmount,
+        cogs = cogs,
+        netProfit = netProfit
+      )
+    } catch (_: Exception) {
+      null
+    }
+  }
+
   private fun attachOrdersListenerIfAuthenticated(forceRefresh: Boolean = false) {
     val callback = ordersCallback ?: return
     val uid = auth.currentUser?.uid
@@ -569,9 +705,10 @@ class FirebaseSyncService(
       val isWideOrdersScope = userCtx.approvalStatus == APPROVAL_STATUS_APPROVED &&
         (userCtx.isManager || isCashierRoleString(userCtx.role) || isChefRoleString(userCtx.role))
       if (auth.currentUser?.uid != uid) return@launch
-      if (ordersListener != null &&
-        ordersListenerCafeId == cafeId &&
-        (!forceRefresh || ordersListenerIsManagerScope == isWideOrdersScope)
+      if (!forceRefresh &&
+        ordersListener != null &&
+        ordersListenerCafeId?.equals(cafeId, ignoreCase = true) == true &&
+        ordersListenerIsManagerScope == isWideOrdersScope
       ) {
         return@launch
       }
@@ -602,102 +739,7 @@ class FirebaseSyncService(
             return@addSnapshotListener
           }
           if (snapshot != null) {
-            val orders = snapshot.documents.mapNotNull { doc ->
-              try {
-                val docCafe = doc.getString("cafeId")?.let(::normalizeCafeCode).orEmpty()
-                if (docCafe.isNotBlank() && docCafe != cafeId) return@mapNotNull null
-                val id = doc.getString("id")?.ifBlank { doc.id } ?: doc.id
-                doc.getString("userId")?.takeIf { it.isNotBlank() }?.let { owner ->
-                  orderOwnerUids[id] = owner
-                }
-                val orderNumber = (doc.get("orderNumber") as? Number)?.toInt() ?: 100
-                val tableNumber = (doc.get("tableNumber") as? Number)?.toInt() ?: 1
-                val tableLocation = doc.getString("tableLocation") ?: "Main room"
-                val waiterName = doc.getString("waiterName") ?: "Staff"
-                val statusStr = doc.getString("status") ?: "PREPARING"
-                val status = OrderStatus.entries.firstOrNull { it.name == statusStr } ?: OrderStatus.PREPARING
-                val totalAmount = (doc.get("totalSalePrice") as? Number)?.toDouble()
-                  ?: (doc.get("totalAmount") as? Number)?.toDouble()
-                  ?: 0.0
-                val cogs = (doc.get("cogs") as? Number)?.toDouble() ?: 0.0
-                val netProfit = (doc.get("netProfit") as? Number)?.toDouble() ?: 0.0
-                val isTakeaway = doc.getBoolean("isTakeaway") ?: false
-                val takeawayFee = (doc.get("takeawayFee") as? Number)?.toDouble() ?: 0.0
-                val paymentStatusStr = doc.getString("paymentStatus") ?: "PENDING"
-                val paymentStatus = PaymentStatus.entries.firstOrNull { it.name == paymentStatusStr } ?: PaymentStatus.PENDING
-                val paymentMethodStr = doc.getString("paymentMethod")
-                val paymentMethod = paymentMethodStr?.let { raw ->
-                  PaymentMethod.entries.firstOrNull { it.name == raw }
-                }
-                val amountTendered = (doc.get("amountTendered") as? Number)?.toDouble()
-                val changeGiven = (doc.get("changeGiven") as? Number)?.toDouble()
-                val transactionRef = doc.getString("transactionRef")
-                val bankTransferRef = doc.getString("bankTransferRef")
-                val paidAt = (doc.get("paidAt") as? Number)?.toLong()
-                val cashierVerified = doc.getBoolean("cashierVerified") ?: false
-                val cashierVerifiedBy = doc.getString("cashierVerifiedBy")
-                val cashierVerifiedAt = (doc.get("cashierVerifiedAt") as? Number)?.toLong()
-                val cashierVerMethodStr = doc.getString("cashierVerificationMethod")
-                val cashierVerificationMethod = cashierVerMethodStr?.let { raw ->
-                  PaymentMethod.entries.firstOrNull { it.name == raw }
-                }
-                val cashierNote = doc.getString("cashierNote")
-                val timestamp = (doc.get("timestamp") as? Number)?.toLong() ?: System.currentTimeMillis()
-
-                val itemsList = (doc.get("items") as? List<*>)?.mapNotNull { itemRaw ->
-                  val itemMap = itemRaw as? Map<*, *> ?: return@mapNotNull null
-                  val menuItemId = itemMap["menuItemId"] as? String ?: ""
-                  val name = itemMap["name"] as? String ?: "Item"
-                  val quantity = (itemMap["quantity"] as? Number)?.toInt() ?: 1
-                  val unitPrice = (itemMap["unitPrice"] as? Number)?.toDouble() ?: 0.0
-                  val unitCost = (itemMap["unitCost"] as? Number)?.toDouble() ?: 0.0
-                  val isPackaged = itemMap["isPackaged"] as? Boolean ?: false
-                  val packagedQuantity = (itemMap["packagedQuantity"] as? Number)?.toInt() ?: 0
-                  com.example.model.OrderItem(
-                    menuItemId = menuItemId,
-                    name = name,
-                    quantity = quantity,
-                    unitPrice = unitPrice,
-                    unitCost = unitCost,
-                    isPackaged = isPackaged,
-                    packagedQuantity = packagedQuantity
-                  )
-                } ?: emptyList()
-
-                CafeOrder(
-                  id = id,
-                  orderNumber = orderNumber,
-                  tableNumber = tableNumber,
-                  tableLocation = tableLocation,
-                  waiterName = waiterName,
-                  timeAgo = "just now",
-                  items = itemsList,
-                  status = status,
-                  timestamp = timestamp,
-                  isTakeaway = isTakeaway,
-                  takeawayFee = takeawayFee,
-                  paymentStatus = paymentStatus,
-                  paymentMethod = paymentMethod,
-                  amountTendered = amountTendered,
-                  changeGiven = changeGiven,
-                  transactionRef = transactionRef,
-                  paidAt = paidAt,
-                  cashierVerified = cashierVerified,
-                  cashierVerifiedBy = cashierVerifiedBy,
-                  cashierVerifiedAt = cashierVerifiedAt,
-                  cashierVerificationMethod = cashierVerificationMethod,
-                  cashierNote = cashierNote,
-                  bankTransferRef = bankTransferRef,
-                  isSyncedToCloud = true,
-                  syncPending = false,
-                  totalSalePrice = totalAmount,
-                  cogs = cogs,
-                  netProfit = netProfit
-                )
-              } catch (_: Exception) {
-                null
-              }
-            }
+            val orders = snapshot.documents.mapNotNull { doc -> parseOrderDocument(doc, cafeId) }
             if (orders.isNotEmpty()) {
               callback(orders)
             }

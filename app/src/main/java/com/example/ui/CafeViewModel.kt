@@ -157,6 +157,10 @@ class CafeViewModel(
     repository.syncAllToCloud()
   }
 
+  fun refreshOrdersFromCloud(onResult: ((Int) -> Unit)? = null) {
+    repository.refreshOrdersFromCloud(onResult)
+  }
+
   private val appInitStarted = java.util.concurrent.atomic.AtomicBoolean(false)
 
   fun initializeAsync(context: Context) {
@@ -479,7 +483,7 @@ class CafeViewModel(
                 activatedAtMs = remoteLicense.activatedAt?.toDate()?.time
                   ?: remoteLicense.updatedAt?.toDate()?.time
                   ?: System.currentTimeMillis(),
-                activatedBy = "Firebase Console (isAllowed)"
+                activatedBy = "Authorized License"
               )
             } else {
               licenseManager.updateLastCloudSync()

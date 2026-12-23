@@ -145,7 +145,7 @@ class DeviceLicenseManager(
     cachedContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()
       ?.putBoolean(KEY_IS_LIFETIME_ACTIVATED, true)
       ?.putLong(KEY_ACTIVATED_AT_MS, effectiveActivatedAt)
-      ?.putString(KEY_ACTIVATED_BY, activatedBy ?: "Firebase Console (isAllowed)")
+      ?.putString(KEY_ACTIVATED_BY, activatedBy ?: "Authorized License")
       ?.putBoolean(KEY_CLOCK_TAMPERED, false)
       ?.putLong(KEY_LAST_CLOUD_SYNC_MS, clock())
       ?.apply()
@@ -155,7 +155,7 @@ class DeviceLicenseManager(
       isLifetimeActivated = true,
       isClockTamperDetected = false,
       activatedAtMs = effectiveActivatedAt,
-      activatedBy = activatedBy ?: "Firebase Console (isAllowed)",
+      activatedBy = activatedBy ?: "Authorized License",
       lastCloudSyncMs = clock()
     )
     _licenseState.value = updated

@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,12 +15,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -156,90 +159,89 @@ fun CashierPortalScreen(
         onBack = onBackToHome
       )
 
-      // Full-width Fixed 4-Tab Bar (all tabs visible without horizontal scrolling)
+      // Sleek Horizontal-Scrolling Bilingual Pill Tab Bar (Zero vertical wrapping)
       M3Surface(
         color = HbWarmCream,
-        shadowElevation = 1.dp,
+        shadowElevation = 2.dp,
         modifier = Modifier.fillMaxWidth()
       ) {
         Box(
           modifier = Modifier.fillMaxWidth(),
           contentAlignment = Alignment.Center
         ) {
-        TabRow(
-          selectedTabIndex = currentTab.ordinal,
-          containerColor = HbWarmCream,
-          contentColor = HbCaramel,
-          modifier = Modifier
-            .fillMaxWidth()
-            .widthIn(max = 960.dp),
-          indicator = { tabPositions ->
-            TabRowDefaults.SecondaryIndicator(
-              Modifier.tabIndicatorOffset(tabPositions[currentTab.ordinal]),
-              color = HbCaramel,
-              height = 3.dp
-            )
-          }
-        ) {
-          CashierTab.entries.forEach { tab ->
-            val badgeCount = when (tab) {
-              CashierTab.PENDING -> pendingOrders.size
-              CashierTab.VERIFIED -> verifiedOrders.size
-              CashierTab.SERVEWARE -> pendingServewareCount
-              CashierTab.EOD_COLLECTIONS -> pendingEodCount
-            }
-            val shortLabel = when (tab) {
-              CashierTab.PENDING -> "ማረጋገጫ"
-              CashierTab.VERIFIED -> "የተረጋገጡ"
-              CashierTab.SERVEWARE -> "ዕቃዎች"
-              CashierTab.EOD_COLLECTIONS -> "የቀን ሂሳብ"
-            }
-            val isAlertBadge = (tab == CashierTab.PENDING || tab == CashierTab.SERVEWARE || tab == CashierTab.EOD_COLLECTIONS)
-            Tab(
-              selected = currentTab == tab,
-              onClick = { currentTab = tab },
-              modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .testTag("cashier_tab_${tab.name.lowercase()}"),
-              text = {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.Center
-                ) {
-                  Text(
-                    text = shortLabel,
-                    fontWeight = if (currentTab == tab) FontWeight.Bold else FontWeight.Medium,
-                    fontSize = 12.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = if (currentTab == tab) HbCaramel else HbDarkRoast
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .widthIn(max = 960.dp)
+              .horizontalScroll(rememberScrollState())
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            CashierTab.entries.forEach { tab ->
+              val selected = currentTab == tab
+              val badgeCount = when (tab) {
+                CashierTab.PENDING -> pendingOrders.size
+                CashierTab.VERIFIED -> verifiedOrders.size
+                CashierTab.SERVEWARE -> pendingServewareCount
+                CashierTab.EOD_COLLECTIONS -> pendingEodCount
+              }
+              val tabLabel = when (tab) {
+                CashierTab.PENDING -> "ማረጋገጫ • Pending"
+                CashierTab.VERIFIED -> "የተረጋገጡ • Verified"
+                CashierTab.SERVEWARE -> "ዕቃዎች • Serveware"
+                CashierTab.EOD_COLLECTIONS -> "የቀን ሂሳብ • EOD"
+              }
+              val isAlertBadge = (tab == CashierTab.PENDING || tab == CashierTab.SERVEWARE || tab == CashierTab.EOD_COLLECTIONS)
+              Row(
+                modifier = Modifier
+                  .heightIn(min = 48.dp)
+                  .clip(RoundedCornerShape(14.dp))
+                  .background(if (selected) HbDarkRoast else HbFrothWhite)
+                  .border(
+                    width = 1.dp,
+                    color = if (selected) HbDarkRoast else GahwaSolidCardBorder,
+                    shape = RoundedCornerShape(14.dp)
                   )
-                  if (badgeCount > 0) {
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Box(
-                      modifier = Modifier
-                        .clip(CircleShape)
-                        .background(
-                          if (isAlertBadge) GahwaRedText
-                          else if (currentTab == tab) HbCaramel
-                          else GahwaSolidCardBorder
-                        )
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                      contentAlignment = Alignment.Center
-                    ) {
-                      Text(
-                        text = "$badgeCount",
-                        color = if (isAlertBadge || currentTab == tab) HbFrothWhite else HbDarkRoast,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
+                  .clickable { currentTab = tab }
+                  .padding(horizontal = 14.dp, vertical = 10.dp)
+                  .testTag("cashier_tab_${tab.name.lowercase()}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+              ) {
+                Text(
+                  text = tabLabel,
+                  fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                  fontSize = 12.sp,
+                  maxLines = 1,
+                  softWrap = false,
+                  color = if (selected) HbFrothWhite else HbDarkRoast
+                )
+                if (badgeCount > 0) {
+                  Box(
+                    modifier = Modifier
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(
+                        if (isAlertBadge) GahwaRedText
+                        else if (selected) HbCaramel
+                        else GahwaSolidCardBorder
                       )
-                    }
+                      .padding(horizontal = 7.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                  ) {
+                    Text(
+                      text = "$badgeCount",
+                      color = if (isAlertBadge || selected) HbFrothWhite else HbDarkRoast,
+                      fontSize = 10.5.sp,
+                      fontWeight = FontWeight.Bold,
+                      maxLines = 1,
+                      softWrap = false
+                    )
                   }
                 }
               }
-            )
+            }
           }
-        }
         }
       }
 
@@ -467,7 +469,9 @@ private fun CashierHeader(
             text = "CASHIER",
             fontSize = 9.5.sp,
             fontWeight = FontWeight.Bold,
-            color = GahwaGreenText
+            color = GahwaGreenText,
+            maxLines = 1,
+            softWrap = false
           )
         }
       }
@@ -498,6 +502,7 @@ private fun CashierHeader(
             fontWeight = FontWeight.Bold,
             color = HbDarkRoast,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
           )
         }
@@ -638,17 +643,20 @@ private fun MetricItemCard(
       Spacer(modifier = Modifier.height(3.dp))
       Text(
         text = "${formatEtbAmount(amount)} ብር",
-        fontSize = 14.sp,
+        fontSize = 13.5.sp,
         fontWeight = FontWeight.Bold,
         color = accentColor,
         maxLines = 1,
+        softWrap = false,
         overflow = TextOverflow.Ellipsis
       )
       Text(
         text = subtitle,
         fontSize = 10.sp,
         color = GahwaTextMuted,
-        maxLines = 1
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis
       )
     }
   }
@@ -761,10 +769,13 @@ private fun PendingOrderCard(
       // Top info row
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.weight(1f)
+        ) {
           Box(
             modifier = Modifier
               .clip(RoundedCornerShape(6.dp))
@@ -775,23 +786,27 @@ private fun PendingOrderCard(
               text = "#${order.orderNumber}",
               color = HbFrothWhite,
               fontWeight = FontWeight.Bold,
-              fontSize = 14.sp
+              fontSize = 13.5.sp,
+              maxLines = 1,
+              softWrap = false
             )
           }
-          Spacer(modifier = Modifier.width(10.dp))
+          Spacer(modifier = Modifier.width(8.dp))
           if (order.isTakeaway) {
             Box(
               modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
                 .background(GahwaAmberBg)
                 .border(1.dp, GahwaAmberBorder, RoundedCornerShape(6.dp))
-                .padding(horizontal = 8.dp, vertical = 3.dp)
+                .padding(horizontal = 7.dp, vertical = 3.dp)
             ) {
               Text(
-                text = "የታሸገ (Takeaway)",
+                text = "የታሸገ • Takeaway",
                 color = GahwaAmberText,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
               )
             }
           } else {
@@ -799,12 +814,15 @@ private fun PendingOrderCard(
               text = "ጠረጴዛ ${order.tableNumber} • ${order.tableLocation}",
               color = HbDarkRoast,
               fontWeight = FontWeight.Bold,
-              fontSize = 14.sp
+              fontSize = 13.5.sp,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f)
             )
           }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           if (order.syncPending) {
             Box(
               modifier = Modifier
@@ -814,13 +832,14 @@ private fun PendingOrderCard(
                 .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
               Text(
-                text = "Local",
+                text = "በስልክ",
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
-                color = GahwaAmberText
+                color = GahwaAmberText,
+                maxLines = 1,
+                softWrap = false
               )
             }
-            Spacer(modifier = Modifier.width(6.dp))
           } else if (order.isSyncedToCloud) {
             Box(
               modifier = Modifier
@@ -830,24 +849,29 @@ private fun PendingOrderCard(
                 .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
               Text(
-                text = "Synced",
+                text = "ተገናኝቷል",
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
-                color = GahwaGreenText
+                color = GahwaGreenText,
+                maxLines = 1,
+                softWrap = false
               )
             }
-            Spacer(modifier = Modifier.width(6.dp))
           }
-          Text(
-            text = "አስተናጋጅ: ${order.waiterName}",
-            color = HbCaramel,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold
-          )
         }
       }
 
-      Spacer(modifier = Modifier.height(10.dp))
+      Spacer(modifier = Modifier.height(4.dp))
+      Text(
+        text = "አስተናጋጅ: ${order.waiterName}",
+        color = HbCaramel,
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+      )
+
+      Spacer(modifier = Modifier.height(8.dp))
 
       // Items list summary
       Column(
@@ -862,18 +886,24 @@ private fun PendingOrderCard(
             modifier = Modifier
               .fillMaxWidth()
               .padding(vertical = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
           ) {
             Text(
               text = "${item.quantity}x ${item.name}",
               fontSize = 13.sp,
-              color = HbDarkRoast
+              color = HbDarkRoast,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f)
             )
             Text(
               text = "${"%,.2f".format(item.totalPrice)} ብር",
               fontSize = 13.sp,
               color = HbCaramel,
-              fontWeight = FontWeight.SemiBold
+              fontWeight = FontWeight.SemiBold,
+              maxLines = 1,
+              softWrap = false
             )
           }
         }
@@ -885,18 +915,24 @@ private fun PendingOrderCard(
           )
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
           ) {
             Text(
               text = "የማሸጊያ ክፍያ (10 ብር/መጠጥ)",
               fontSize = 12.sp,
-              color = GahwaAmberText
+              color = GahwaAmberText,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f)
             )
             Text(
               text = "+${"%,.2f".format(order.takeawayFee)} ብር",
               fontSize = 12.sp,
               color = GahwaAmberText,
-              fontWeight = FontWeight.Bold
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              softWrap = false
             )
           }
         }
@@ -912,7 +948,7 @@ private fun PendingOrderCard(
             .clip(RoundedCornerShape(8.dp))
             .background(HbFrothWhite)
             .border(BorderStroke(1.dp, GahwaSolidCardBorder), RoundedCornerShape(8.dp))
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
           Icon(
@@ -925,7 +961,10 @@ private fun PendingOrderCard(
           Text(
             text = "አስተናጋጅ የላከው መረጃ: ${order.paymentMethod?.amharic ?: ""} ${order.transactionRef?.let { "• ቁጥር: $it" } ?: ""}",
             fontSize = 11.5.sp,
-            color = HbDarkRoast
+            color = HbDarkRoast,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
           )
         }
         Spacer(modifier = Modifier.height(10.dp))
@@ -934,20 +973,25 @@ private fun PendingOrderCard(
       // Total & Action Verification Button
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Column {
+        Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = "ጠቅላላ የሚከፈል ሂሳብ:",
+            text = "ጠቅላላ ሂሳብ",
             fontSize = 11.sp,
-            color = GahwaTextMuted
+            color = GahwaTextMuted,
+            maxLines = 1,
+            softWrap = false
           )
           Text(
             text = "${"%,.2f".format(order.total)} ብር",
-            fontSize = 17.sp,
+            fontSize = 16.5.sp,
             fontWeight = FontWeight.Bold,
-            color = HbDarkRoast
+            color = HbDarkRoast,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
           )
         }
 
@@ -981,19 +1025,23 @@ private fun PendingOrderCard(
               contentColor = HbFrothWhite
             ),
             shape = RoundedCornerShape(10.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            modifier = Modifier.testTag("verify_kitchen_btn_${order.id}")
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier
+              .heightIn(min = 48.dp)
+              .testTag("verify_kitchen_btn_${order.id}")
           ) {
             Icon(
               imageVector = Icons.Default.Restaurant,
               contentDescription = null,
-              modifier = Modifier.size(18.dp)
+              modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-              text = "ትዕዛዝ አረጋግጥ (ወደ ኩሽና ላክ)",
-              fontSize = 13.sp,
-              fontWeight = FontWeight.Bold
+              text = "አረጋግጥ • Send",
+              fontSize = 12.5.sp,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              softWrap = false
             )
           }
         }
@@ -1077,29 +1125,39 @@ private fun VerifiedOrderCard(
     Column(modifier = Modifier.padding(14.dp)) {
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.weight(1f)
+        ) {
           Text(
             text = "ትዕዛዝ #${order.orderNumber}",
-            fontSize = 16.sp,
+            fontSize = 15.5.sp,
             fontWeight = FontWeight.Bold,
-            color = HbDarkRoast
+            color = HbDarkRoast,
+            maxLines = 1,
+            softWrap = false
           )
-          Spacer(modifier = Modifier.width(8.dp))
+          Spacer(modifier = Modifier.width(6.dp))
           if (order.isTakeaway) {
             Text(
               text = "(የታሸገ)",
-              fontSize = 12.sp,
+              fontSize = 11.5.sp,
               color = GahwaAmberText,
-              fontWeight = FontWeight.SemiBold
+              fontWeight = FontWeight.SemiBold,
+              maxLines = 1,
+              softWrap = false
             )
           } else {
             Text(
               text = "(ጠረጴዛ ${order.tableNumber})",
-              fontSize = 12.sp,
-              color = GahwaTextMuted
+              fontSize = 11.5.sp,
+              color = GahwaTextMuted,
+              maxLines = 1,
+              softWrap = false,
+              overflow = TextOverflow.Ellipsis
             )
           }
         }
@@ -1123,9 +1181,11 @@ private fun VerifiedOrderCard(
             )
             Text(
               text = "ወደ ኩሽና ተልኳል",
-              fontSize = 11.sp,
+              fontSize = 10.5.sp,
               fontWeight = FontWeight.Bold,
-              color = GahwaGreenText
+              color = GahwaGreenText,
+              maxLines = 1,
+              softWrap = false
             )
           }
         }
@@ -1144,17 +1204,23 @@ private fun VerifiedOrderCard(
         order.items.forEach { item ->
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
           ) {
             Text(
               text = "${item.quantity}x ${item.name}",
               fontSize = 12.sp,
-              color = HbDarkRoast
+              color = HbDarkRoast,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f)
             )
             Text(
               text = "${"%,.2f".format(item.totalPrice)} ብር",
               fontSize = 12.sp,
-              color = GahwaTextMuted
+              color = GahwaTextMuted,
+              maxLines = 1,
+              softWrap = false
             )
           }
         }
@@ -1164,42 +1230,41 @@ private fun VerifiedOrderCard(
 
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
         Text(
-          text = "አረጋጋጭ ካሼር: ${order.cashierVerifiedBy ?: "ዋና ካሼር"} • አስተናጋጅ: ${order.waiterName}",
-          fontSize = 11.5.sp,
+          text = "አረጋጋጭ: ${order.cashierVerifiedBy ?: "ዋና ካሼር"} • ${order.waiterName}",
+          fontSize = 11.sp,
           color = GahwaTextMuted,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
           modifier = Modifier.weight(1f)
         )
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Text(
+          text = "${"%,.2f".format(order.total)} ብር",
+          fontSize = 14.sp,
+          fontWeight = FontWeight.Bold,
+          color = HbDarkRoast,
+          maxLines = 1,
+          softWrap = false
+        )
+        Box(
+          modifier = Modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(GahwaRedBg)
+            .border(BorderStroke(1.dp, GahwaRedBorder), RoundedCornerShape(10.dp))
+            .clickable { onDeleteOrder(order) }
+            .testTag("cashier_delete_order_btn_${order.id}"),
+          contentAlignment = Alignment.Center
         ) {
-          Text(
-            text = "ጠቅላላ: ${"%,.2f".format(order.total)} ብር",
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            color = HbDarkRoast
+          Icon(
+            imageVector = Icons.Default.Delete,
+            contentDescription = "Delete Verified Order",
+            tint = GahwaRedText,
+            modifier = Modifier.size(19.dp)
           )
-          Box(
-            modifier = Modifier
-              .size(48.dp)
-              .clip(RoundedCornerShape(10.dp))
-              .background(GahwaRedBg)
-              .border(BorderStroke(1.dp, GahwaRedBorder), RoundedCornerShape(10.dp))
-              .clickable { onDeleteOrder(order) }
-              .testTag("cashier_delete_order_btn_${order.id}"),
-            contentAlignment = Alignment.Center
-          ) {
-            Icon(
-              imageVector = Icons.Default.Delete,
-              contentDescription = "Delete Verified Order",
-              tint = GahwaRedText,
-              modifier = Modifier.size(19.dp)
-            )
-          }
         }
       }
     }

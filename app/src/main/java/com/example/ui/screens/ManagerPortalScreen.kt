@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -296,7 +297,8 @@ fun ManagerPortalScreen(
     )
   }
 
-  val activeOrdersCount = orders.count { it.status != OrderStatus.SERVED }
+  val liveQueueOrders = remember(orders) { filterActiveLiveQueueToday(orders) }
+  val activeOrdersCount = liveQueueOrders.size
   val lowOrOutCount = activeLowStockAlerts.size
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
@@ -368,6 +370,9 @@ fun ManagerPortalScreen(
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.5.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.testTag("manager_header_cafe_code")
                   )
                 }
@@ -736,7 +741,7 @@ fun ManagerPortalScreen(
               }
               ManagerTab.LIVE_QUEUE -> {
                 LiveQueueTabContent(
-                  orders = orders,
+                  orders = liveQueueOrders,
                   onUpdateStatus = { id, status -> viewModel.updateOrderStatus(id, status) }
                 )
               }
@@ -1141,6 +1146,68 @@ private fun DailyReportTabContent(
           }
         }
 
+        // Shortcut to full historical Reports Center (Daily / Monthly / Yearly / Custom Range)
+        item {
+          Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            border = BorderStroke(1.dp, Color(0xFFDEC3A6)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 52.dp)
+              .clickable { viewModel.setManagerTab(ManagerTab.REPORTS_CENTER) }
+              .testTag("daily_open_reports_center_button")
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(34.dp)
+                  .clip(RoundedCornerShape(10.dp))
+                  .background(HbWarmCream),
+                contentAlignment = Alignment.Center
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Assessment,
+                  contentDescription = "Reports Center",
+                  tint = HbCaramel,
+                  modifier = Modifier.size(18.dp)
+                )
+              }
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = "የሪፖርት ማዕከል • Reports Center",
+                  color = HbDarkRoast,
+                  fontSize = 13.sp,
+                  fontWeight = FontWeight.ExtraBold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                  text = "ወርሃዊ እና ዓመታዊ ሪፖርቶችን ይመልከቱ",
+                  color = GahwaTextSecondary,
+                  fontSize = 11.sp,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+              }
+              Text(
+                text = "ክፈት →",
+                color = HbCaramel,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false
+              )
+            }
+          }
+        }
+
         // Compact notice ONLY when TODAY has served orders awaiting cashier verification
         if (unverifiedServedCount > 0) {
           item {
@@ -1239,7 +1306,7 @@ private fun DailyReportTabContent(
             ) {
               Box(modifier = Modifier.padding(16.dp)) {
                 IncomeDonutChartView(
-                  orders = todayOrders,
+                  orders = orders,
                   menuItems = menuItems,
                   initialTimeframe = IncomeTimeframe.DAILY,
                   isDialog = false,
@@ -1928,51 +1995,81 @@ private fun MenuCatalogItemCard(
 }
 
 // -------------------------------------------------------------
-// Live Queue Tab Content
+// Live Queue Tab Content (Strictly Today's Active Orders Only)
 // -------------------------------------------------------------
+fun filterActiveLiveQueueToday(
+  orders: List<CafeOrder>,
+  nowMillis: Long = System.currentTimeMillis()
+): List<CafeOrder> {
+  val startOfToday = com.example.analytics.ReportsCenterEngine.startOfDay(nowMillis)
+  val endOfToday = com.example.analytics.ReportsCenterEngine.endOfDay(nowMillis)
+  return orders
+    .filter {
+      it.timestamp in startOfToday..endOfToday &&
+        (it.status == OrderStatus.PREPARING || it.status == OrderStatus.READY)
+    }
+    .sortedWith(
+      compareBy<CafeOrder> { it.status == OrderStatus.PREPARING }
+        .thenBy { it.timestamp }
+    )
+}
+
 @Composable
 private fun LiveQueueTabContent(
   orders: List<CafeOrder>,
   onUpdateStatus: (String, OrderStatus) -> Unit
 ) {
+  val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
+
   val renderOrderCard: @Composable (CafeOrder, Modifier) -> Unit = { order, cardModifier ->
     Card(
       shape = RoundedCornerShape(18.dp),
       colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
+      border = BorderStroke(1.dp, Color(0xFFDEC3A6)),
       modifier = cardModifier.fillMaxWidth()
     ) {
       Column(modifier = Modifier.padding(16.dp)) {
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f)
+          ) {
             Box(
               modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .background(GahwaGold),
               contentAlignment = Alignment.Center
             ) {
               Text(
-                text = "T${order.tableNumber}",
+                text = if (order.isTakeaway) "TK" else "T${order.tableNumber}",
                 color = Color(0xFF1E120B),
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 13.sp,
+                maxLines = 1,
+                softWrap = false
               )
             }
             Spacer(modifier = Modifier.width(10.dp))
-            Column {
-              Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+              ) {
                 Text(
                   text = "Order #${order.orderNumber}",
                   color = GahwaTextPrimary,
                   fontWeight = FontWeight.Bold,
-                  fontSize = 15.sp
+                  fontSize = 15.sp,
+                  maxLines = 1,
+                  softWrap = false,
+                  overflow = TextOverflow.Ellipsis
                 )
                 if (order.isTakeaway) {
-                  Spacer(modifier = Modifier.width(6.dp))
                   Box(
                     modifier = Modifier
                       .clip(RoundedCornerShape(6.dp))
@@ -1980,18 +2077,22 @@ private fun LiveQueueTabContent(
                       .padding(horizontal = 6.dp, vertical = 2.dp)
                   ) {
                     Text(
-                      text = "Takeaway (ፓኬጅ)",
+                      text = "ፓኬጅ",
                       color = GahwaGold,
-                      fontSize = 10.5.sp,
-                      fontWeight = FontWeight.Bold
+                      fontSize = 10.sp,
+                      fontWeight = FontWeight.Bold,
+                      maxLines = 1,
+                      softWrap = false
                     )
                   }
                 }
               }
               Text(
-                text = "${order.waiterName} • ${order.tableLocation}",
+                text = "${order.waiterName} • ${order.tableLocation} • ${timeFmt.format(Date(order.timestamp))}",
                 color = GahwaTextSecondary,
-                fontSize = 12.sp
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
               )
             }
           }
@@ -2002,55 +2103,113 @@ private fun LiveQueueTabContent(
         Spacer(modifier = Modifier.height(10.dp))
 
         order.items.forEach { item ->
-          Text(
-            text = "• ${item.quantity}x ${item.name} (${(item.quantity * item.unitPrice).toInt()} ETB)",
-            color = GahwaTextSecondary,
-            fontSize = 13.sp
-          )
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = 1.5.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = "• ${item.quantity}x ${item.name}",
+              color = GahwaTextSecondary,
+              fontSize = 13.sp,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f)
+            )
+            Text(
+              text = "${(item.quantity * item.unitPrice).toInt()} ብር",
+              color = GahwaTextPrimary,
+              fontSize = 12.5.sp,
+              fontWeight = FontWeight.SemiBold,
+              maxLines = 1,
+              softWrap = false
+            )
+          }
         }
 
         if (order.isTakeaway && order.takeawayFee > 0) {
-          Text(
-            text = "• Takeaway packaging (ፓኬጅ ክፍያ) (+${order.takeawayFee.toInt()} ETB)",
-            color = GahwaGold,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold
-          )
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(top = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = "• የማሸጊያ ክፍያ • Takeaway fee",
+              color = GahwaGold,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.SemiBold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f)
+            )
+            Text(
+              text = "+${order.takeawayFee.toInt()} ብር",
+              color = GahwaGold,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              softWrap = false
+            )
+          }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
           Text(
-            text = "Total: ${order.total.toInt()} ETB",
+            text = "ጠቅላላ: ${order.total.toInt()} ብር",
             color = GahwaGold,
-            fontWeight = FontWeight.Bold,
-            fontSize = 15.sp
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 14.5.sp,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
           )
 
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (order.status == OrderStatus.PREPARING) {
-              Button(
-                onClick = { onUpdateStatus(order.id, OrderStatus.READY) },
-                colors = ButtonDefaults.buttonColors(containerColor = GahwaGold),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.hapticPressScale(onClick = { onUpdateStatus(order.id, OrderStatus.READY) })
-              ) {
-                Text("Mark Ready", color = Color(0xFF1E120B), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-              }
-            } else if (order.status == OrderStatus.READY) {
-              Button(
-                onClick = { onUpdateStatus(order.id, OrderStatus.SERVED) },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF183925)),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.hapticPressScale(onClick = { onUpdateStatus(order.id, OrderStatus.SERVED) })
-              ) {
-                Text("Mark Served", color = GahwaGreenText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-              }
+          if (order.status == OrderStatus.PREPARING) {
+            Button(
+              onClick = { onUpdateStatus(order.id, OrderStatus.READY) },
+              colors = ButtonDefaults.buttonColors(containerColor = GahwaGold),
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .hapticPressScale(onClick = { onUpdateStatus(order.id, OrderStatus.READY) })
+            ) {
+              Text(
+                text = "ዝግጁ • Ready",
+                color = Color(0xFF1E120B),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+              )
+            }
+          } else if (order.status == OrderStatus.READY) {
+            Button(
+              onClick = { onUpdateStatus(order.id, OrderStatus.SERVED) },
+              colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF183925)),
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .hapticPressScale(onClick = { onUpdateStatus(order.id, OrderStatus.SERVED) })
+            ) {
+              Text(
+                text = "ቀርቧል • Served",
+                color = GahwaGreenText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+              )
             }
           }
         }
@@ -2068,10 +2227,102 @@ private fun LiveQueueTabContent(
           .widthIn(max = 1200.dp)
           .fillMaxWidth()
           .fillMaxHeight()
-          .padding(horizontal = if (paneSpec.isTabletOrWide) 12.dp else 20.dp),
+          .padding(horizontal = if (paneSpec.isTabletOrWide) 12.dp else 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
       ) {
-        if (paneSpec.maxWidth >= 700.dp) {
+        item { Spacer(modifier = Modifier.height(2.dp)) }
+
+        item {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(12.dp))
+              .background(HbWarmCream)
+              .border(1.dp, Color(0xFFDEC3A6), RoundedCornerShape(12.dp))
+              .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            Icon(
+              imageVector = Icons.Default.Schedule,
+              contentDescription = null,
+              tint = HbCaramel,
+              modifier = Modifier.size(18.dp)
+            )
+            Text(
+              text = "የዛሬ ቀጥታ ትዕዛዞች ብቻ • Active Today",
+              color = HbDarkRoast,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f)
+            )
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(HbDarkRoast)
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+              Text(
+                text = "${orders.size}",
+                color = HbFrothWhite,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false
+              )
+            }
+          }
+        }
+
+        if (orders.isEmpty()) {
+          item {
+            Card(
+              shape = RoundedCornerShape(20.dp),
+              colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
+              border = BorderStroke(1.dp, Color(0xFFDEC3A6)),
+              modifier = Modifier.fillMaxWidth()
+            ) {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(vertical = 36.dp, horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+              ) {
+                Box(
+                  modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(HbWarmCream),
+                  contentAlignment = Alignment.Center
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = Color(0xFF16A34A),
+                    modifier = Modifier.size(30.dp)
+                  )
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                  text = "አሁን በመዘጋጀት ላይ ያለ ትዕዛዝ የለም",
+                  color = HbDarkRoast,
+                  fontSize = 15.sp,
+                  fontWeight = FontWeight.ExtraBold,
+                  textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                  text = "No active Preparing or Ready orders right now. Completed orders are saved in Daily Report and Reports Center.",
+                  color = GahwaTextSecondary,
+                  fontSize = 12.sp,
+                  textAlign = TextAlign.Center
+                )
+              }
+            }
+          }
+        } else if (paneSpec.maxWidth >= 700.dp) {
           items(orders.chunked(2), key = { row -> row.joinToString("-") { it.id } }) { rowOrders ->
             Row(
               modifier = Modifier
@@ -2491,10 +2742,16 @@ fun calculateCafeProfitChartData(
     }
   }
   val startMillis = startCalendar.timeInMillis
+  val endMillis = Calendar.getInstance().apply {
+    set(Calendar.HOUR_OF_DAY, 23)
+    set(Calendar.MINUTE, 59)
+    set(Calendar.SECOND, 59)
+    set(Calendar.MILLISECOND, 999)
+  }.timeInMillis
 
   val periodOrders = orders.filter { order ->
     (order.cashierVerified || order.paymentStatus == PaymentStatus.PAID) &&
-      order.timestamp >= startMillis
+      order.timestamp in startMillis..endMillis
   }
 
   if (periodOrders.isEmpty()) {
@@ -2732,19 +2989,21 @@ fun IncomeDonutChartView(
         Box(
           modifier = Modifier
             .weight(1f)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(if (isSelected) Color(0xFF0F172A) else Color.Transparent)
             .clickable { selectedTimeframe = tf }
-            .padding(vertical = 7.dp)
+            .padding(horizontal = 4.dp, vertical = 8.dp)
             .testTag("timeframe_${tf.name.lowercase()}_tab"),
           contentAlignment = Alignment.Center
         ) {
           Text(
             text = "${tf.labelEn} (${tf.labelAm})",
-            fontSize = 11.5.sp,
+            fontSize = 11.sp,
             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
             color = if (isSelected) Color.White else Color(0xFF64748B),
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
           )
         }

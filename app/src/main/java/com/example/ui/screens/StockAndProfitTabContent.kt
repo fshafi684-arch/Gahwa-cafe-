@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -208,7 +209,15 @@ fun StockAndProfitTabContent(
       FilterChip(
         selected = selectedSubTab == 0,
         onClick = { selectedSubTab = 0 },
-        label = { Text("ሜኑ እና ትርፍ (Menu Margins)", fontSize = 12.sp, fontWeight = if (selectedSubTab == 0) FontWeight.Bold else FontWeight.Normal) },
+        label = {
+          Text(
+            "ሜኑ እና ትርፍ • Menu Margins",
+            fontSize = 12.sp,
+            fontWeight = if (selectedSubTab == 0) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false
+          )
+        },
         leadingIcon = { Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null, modifier = Modifier.size(16.dp)) },
         colors = FilterChipDefaults.filterChipColors(
           selectedContainerColor = HbCaramel,
@@ -217,15 +226,32 @@ fun StockAndProfitTabContent(
           containerColor = HbWarmCream,
           labelColor = HbDarkRoast
         ),
-        border = BorderStroke(1.dp, if (selectedSubTab == 0) HbCaramel else GahwaSolidCardBorder),
+        border = FilterChipDefaults.filterChipBorder(
+          enabled = true,
+          selected = selectedSubTab == 0,
+          borderColor = GahwaSolidCardBorder,
+          selectedBorderColor = HbCaramel,
+          borderWidth = 1.dp,
+          selectedBorderWidth = 1.dp
+        ),
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.testTag("subtab_menu_margins")
+        modifier = Modifier
+          .heightIn(min = 44.dp)
+          .testTag("subtab_menu_margins")
       )
 
       FilterChip(
         selected = selectedSubTab == 1,
         onClick = { selectedSubTab = 1 },
-        label = { Text("የጥሬ ዕቃ ክምችት (Inventory Table)", fontSize = 12.sp, fontWeight = if (selectedSubTab == 1) FontWeight.Bold else FontWeight.Normal) },
+        label = {
+          Text(
+            "የጥሬ ዕቃ ክምችት • Inventory",
+            fontSize = 12.sp,
+            fontWeight = if (selectedSubTab == 1) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false
+          )
+        },
         leadingIcon = { Icon(Icons.Default.Inventory, contentDescription = null, modifier = Modifier.size(16.dp)) },
         colors = FilterChipDefaults.filterChipColors(
           selectedContainerColor = HbCaramel,
@@ -234,15 +260,32 @@ fun StockAndProfitTabContent(
           containerColor = HbWarmCream,
           labelColor = HbDarkRoast
         ),
-        border = BorderStroke(1.dp, if (selectedSubTab == 1) HbCaramel else GahwaSolidCardBorder),
+        border = FilterChipDefaults.filterChipBorder(
+          enabled = true,
+          selected = selectedSubTab == 1,
+          borderColor = GahwaSolidCardBorder,
+          selectedBorderColor = HbCaramel,
+          borderWidth = 1.dp,
+          selectedBorderWidth = 1.dp
+        ),
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.testTag("subtab_raw_inventory")
+        modifier = Modifier
+          .heightIn(min = 44.dp)
+          .testTag("subtab_raw_inventory")
       )
 
       FilterChip(
         selected = selectedSubTab == 2,
         onClick = { selectedSubTab = 2 },
-        label = { Text("የአዘገጃጀት ማትሪክስ (Recipe Matrix)", fontSize = 12.sp, fontWeight = if (selectedSubTab == 2) FontWeight.Bold else FontWeight.Normal) },
+        label = {
+          Text(
+            "የአዘገጃጀት ማትሪክስ • Recipes",
+            fontSize = 12.sp,
+            fontWeight = if (selectedSubTab == 2) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false
+          )
+        },
         leadingIcon = { Icon(Icons.Default.RestaurantMenu, contentDescription = null, modifier = Modifier.size(16.dp)) },
         colors = FilterChipDefaults.filterChipColors(
           selectedContainerColor = HbCaramel,
@@ -251,9 +294,18 @@ fun StockAndProfitTabContent(
           containerColor = HbWarmCream,
           labelColor = HbDarkRoast
         ),
-        border = BorderStroke(1.dp, if (selectedSubTab == 2) HbCaramel else GahwaSolidCardBorder),
+        border = FilterChipDefaults.filterChipBorder(
+          enabled = true,
+          selected = selectedSubTab == 2,
+          borderColor = GahwaSolidCardBorder,
+          selectedBorderColor = HbCaramel,
+          borderWidth = 1.dp,
+          selectedBorderWidth = 1.dp
+        ),
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.testTag("subtab_recipe_matrix")
+        modifier = Modifier
+          .heightIn(min = 44.dp)
+          .testTag("subtab_recipe_matrix")
       )
     }
 
@@ -372,15 +424,31 @@ fun StockAndProfitTabContent(
             FilterChip(
               selected = selectedCategory == cat,
               onClick = { selectedCategory = cat },
-              label = { Text(cat, fontSize = 12.sp, fontWeight = if (selectedCategory == cat) FontWeight.Bold else FontWeight.Normal) },
+              label = {
+                Text(
+                  cat,
+                  fontSize = 12.sp,
+                  fontWeight = if (selectedCategory == cat) FontWeight.Bold else FontWeight.Normal,
+                  maxLines = 1,
+                  softWrap = false
+                )
+              },
               colors = FilterChipDefaults.filterChipColors(
                 selectedContainerColor = HbCaramel,
                 selectedLabelColor = HbFrothWhite,
                 containerColor = HbWarmCream,
                 labelColor = HbDarkRoast
               ),
-              border = BorderStroke(1.dp, if (selectedCategory == cat) HbCaramel else GahwaSolidCardBorder),
-              shape = RoundedCornerShape(12.dp)
+              border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = selectedCategory == cat,
+                borderColor = GahwaSolidCardBorder,
+                selectedBorderColor = HbCaramel,
+                borderWidth = 1.dp,
+                selectedBorderWidth = 1.dp
+              ),
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.heightIn(min = 44.dp)
             )
           }
         }
@@ -1228,6 +1296,7 @@ private fun StockFilterChip(
 ) {
   Box(
     modifier = Modifier
+      .heightIn(min = 40.dp)
       .clip(RoundedCornerShape(12.dp))
       .background(if (isSelected) highlightColor else HbWarmCream)
       .border(1.dp, if (isSelected) highlightColor else GahwaSolidCardBorder, RoundedCornerShape(12.dp))
@@ -1239,7 +1308,9 @@ private fun StockFilterChip(
       text = label,
       color = if (isSelected) HbFrothWhite else HbDarkRoast,
       fontSize = 12.sp,
-      fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+      fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+      maxLines = 1,
+      softWrap = false
     )
   }
 }

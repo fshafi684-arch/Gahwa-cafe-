@@ -907,7 +907,7 @@ private fun OnboardingRegisterView(
                 },
                 onError = { err ->
                   isRegistering = false
-                  errorMessage = err
+                  errorMessage = formatFriendlyAuthError(err)
                   showError = true
                 }
               )
@@ -1082,8 +1082,8 @@ private fun OnboardingLoginView(
   val scrollState = rememberScrollState()
 
   val displayError = when {
-    showError && errorMessage.isNotBlank() -> errorMessage
-    !authErrorState.isNullOrBlank() -> authErrorState!!
+    showError && errorMessage.isNotBlank() -> formatFriendlyAuthError(errorMessage)
+    !authErrorState.isNullOrBlank() -> formatFriendlyAuthError(authErrorState!!)
     else -> ""
   }
 
@@ -1202,7 +1202,7 @@ private fun OnboardingLoginView(
                   },
                   onError = { err ->
                     isLoggingIn = false
-                    errorMessage = err
+                    errorMessage = formatFriendlyAuthError(err)
                     showError = true
                   }
                 )
@@ -1562,5 +1562,35 @@ private fun FluidArtCanvas(
         center = sphereDCenter
       )
     }
+  }
+}
+
+private fun formatFriendlyAuthError(raw: String): String {
+  val trimmed = raw.trim()
+  if (trimmed.isEmpty()) {
+    return "መግባት አልተሳካም። እባክዎ እንደገና ይሞክሩ • Could not sign in. Please try again."
+  }
+  // Keep already-bilingual messages and pending approval notices intact
+  if (trimmed.any { it in '\u1200'..'\u137F' } ||
+    trimmed.contains("Waiting for Admin Approval", ignoreCase = true)
+  ) {
+    return trimmed
+  }
+  val lower = trimmed.lowercase()
+  return when {
+    lower.contains("cancel") ->
+      "መግቢያው ተሰርዟል። እንደገና ለመቀጠል ይጫኑ • Sign-in was canceled. Tap the button to try again."
+    lower.contains("network") || lower.contains("offline") || lower.contains("unable to resolve host") || lower.contains("failed to connect") ->
+      "የኢንተርኔት ግንኙነት የለም። እባክዎ ግንኙነትዎን ያረጋግጡ • No internet connection. Please check your connection and try again."
+    lower.contains("timeout") || lower.contains("timed out") ->
+      "ግንኙነቱ ጊዜ ወስዷል። እባክዎ እንደገና ይሞክሩ • Connection timed out. Please try again."
+    lower.contains("permission") || lower.contains("insufficient") ->
+      "ፍቃድ የለዎትም። እባክዎ የካፌ ስራ አስኪያጅዎን ያነጋግሩ • Access denied. Please contact your cafe manager."
+    lower.contains("invite") || lower.contains("already used") || lower.contains("invalid code") || lower.contains("expired") ->
+      "የመጋበዣ ኮዱ ልክ አይደለም ወይም ተጠቅመውበታል • This invite code is invalid or already used. Ask your manager for a new code."
+    lower.contains("credential") || lower.contains("no google") || lower.contains("account") ->
+      "የጉግል አካውንት መምረጥ አልተቻለም። እባክዎ በስልክዎ የጉግል አካውንት መኖሩን ያረጋግጡ • Could not access a Google account on this device. Check device accounts and try again."
+    else ->
+      "ችግር ተፈጥሯል፦ እባክዎ እንደገና ይሞክሩ • Something went wrong. Please try again."
   }
 }

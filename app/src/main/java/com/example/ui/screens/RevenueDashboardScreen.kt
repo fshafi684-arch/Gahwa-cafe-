@@ -46,11 +46,13 @@ import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,12 +66,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.heightIn
 import com.example.analytics.ChartType
 import com.example.analytics.RevenueAnalytics
 import com.example.analytics.TrendTimeframe
 import com.example.model.OrderStatus
+import com.example.model.PaymentStatus
 import com.example.ui.CafeViewModel
 import com.example.ui.charts.RechartsAreaChart
 import com.example.ui.charts.RechartsBarChart
@@ -97,7 +102,7 @@ fun RevenueDashboardScreen(
   onExportPdf: (() -> Unit)? = null
 ) {
   val orders by viewModel.orders.collectAsState()
-  var selectedTimeframe by remember { mutableStateOf(TrendTimeframe.DAILY) }
+  var selectedTimeframe by remember { mutableStateOf(TrendTimeframe.MONTHLY) }
   var selectedChartType by remember { mutableStateOf(ChartType.AREA_CURVE) }
   var selectedPointIndex by remember { mutableStateOf<Int?>(null) }
   var selectedSliceIndex by remember { mutableStateOf<Int?>(null) }
@@ -105,12 +110,20 @@ fun RevenueDashboardScreen(
   val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
 
-  // Dynamic D3 calculation from real orders
+  LaunchedEffect(Unit) {
+    if (orders.isEmpty()) {
+      viewModel.refreshOrdersFromCloud()
+    }
+  }
+
+  // Dynamic calculation from full order history
   val points = remember(orders, selectedTimeframe) {
     when (selectedTimeframe) {
+      TrendTimeframe.HOURLY -> RevenueAnalytics.calculateHourlyTrend(orders)
       TrendTimeframe.DAILY -> RevenueAnalytics.calculateDailyTrend(orders, daysCount = 7)
       TrendTimeframe.WEEKLY -> RevenueAnalytics.calculateWeeklyTrend(orders, weeksCount = 4)
-      TrendTimeframe.HOURLY -> RevenueAnalytics.calculateHourlyTrend(orders)
+      TrendTimeframe.MONTHLY -> RevenueAnalytics.calculateCurrentMonthTrend(orders)
+      TrendTimeframe.YEARLY -> RevenueAnalytics.calculateCurrentYearTrend(orders)
     }
   }
 
@@ -231,30 +244,52 @@ fun RevenueDashboardScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
           ) {
-            Column {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
               Text(
-                text = "D3.js & Recharts Analytics",
+                text = "የገቢ ገበታ • Revenue Graph",
                 color = HbFrothWhite,
                 fontSize = 14.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
               )
               Text(
-                text = "የካፌው ቀጥታ የገቢ፣ የአምድና የክፍልፋይ ገበታዎች",
+                text = "ወርሃዊና ዓመታዊ ቀጥታ የገቢ ትንታኔ",
                 color = HbWarmCream,
-                fontSize = 11.5.sp
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
               )
             }
             Row(
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp)
+              horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+              IconButton(
+                onClick = {
+                  viewModel.refreshOrdersFromCloud { count ->
+                    scope.launch {
+                      snackbarHostState.showSnackbar("ገበታ ታድሷል • Synced $count orders")
+                    }
+                  }
+                },
+                modifier = Modifier.testTag("revenue_refresh_orders_button")
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Refresh,
+                  contentDescription = "Refresh orders",
+                  tint = HbWarmCream,
+                  modifier = Modifier.size(20.dp)
+                )
+              }
               onExportPdf?.let { onExport ->
                 Box(
                   modifier = Modifier
+                    .heightIn(min = 36.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color(0xFFD97706))
                     .clickable { onExport() }
-                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
                     .testTag("revenue_export_pdf_button"),
                   contentAlignment = Alignment.Center
                 ) {
@@ -263,31 +298,19 @@ fun RevenueDashboardScreen(
                       imageVector = Icons.Default.PictureAsPdf,
                       contentDescription = "Export PDF",
                       tint = Color.White,
-                      modifier = Modifier.size(13.dp)
+                      modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                       text = "PDF",
                       color = Color.White,
                       fontSize = 11.sp,
-                      fontWeight = FontWeight.Bold
+                      fontWeight = FontWeight.Bold,
+                      maxLines = 1,
+                      softWrap = false
                     )
                   }
                 }
-              }
-
-              Box(
-                modifier = Modifier
-                  .clip(RoundedCornerShape(8.dp))
-                  .background(HbCaramel)
-                  .padding(horizontal = 8.dp, vertical = 5.dp)
-              ) {
-                Text(
-                  text = "VERIFIED ONLY",
-                  color = HbFrothWhite,
-                  fontSize = 9.sp,
-                  fontWeight = FontWeight.ExtraBold
-                )
               }
             }
           }
@@ -295,7 +318,9 @@ fun RevenueDashboardScreen(
       }
 
       // Verification notice banner
-      val unverifiedServedOrders = orders.count { !it.cashierVerified && it.status == OrderStatus.SERVED }
+      val unverifiedServedOrders = orders.count {
+        !RevenueAnalytics.isRevenueEligible(it) && it.status == OrderStatus.SERVED
+      }
       if (unverifiedServedOrders > 0) {
         item {
           Card(
@@ -353,6 +378,7 @@ fun RevenueDashboardScreen(
               .clip(RoundedCornerShape(16.dp))
               .background(HbWarmCream)
               .border(1.dp, Color(0xFFDEC3A6), RoundedCornerShape(16.dp))
+              .horizontalScroll(rememberScrollState())
               .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
           ) {
@@ -360,14 +386,14 @@ fun RevenueDashboardScreen(
               val isSelected = selectedTimeframe == timeframe
               Box(
                 modifier = Modifier
-                  .weight(1f)
+                  .heightIn(min = 48.dp)
                   .clip(RoundedCornerShape(12.dp))
                   .background(if (isSelected) HbCaramel else Color.Transparent)
                   .clickable {
                     selectedTimeframe = timeframe
                     selectedPointIndex = null
                   }
-                  .padding(vertical = 10.dp)
+                  .padding(horizontal = 12.dp, vertical = 8.dp)
                   .testTag("timeframe_${timeframe.name.lowercase()}"),
                 contentAlignment = Alignment.Center
               ) {
@@ -375,13 +401,17 @@ fun RevenueDashboardScreen(
                   Text(
                     text = timeframe.amharic,
                     color = if (isSelected) HbFrothWhite else HbDarkRoast,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                    fontSize = 12.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false
                   )
                   Text(
                     text = timeframe.label.substringBefore(" "),
                     color = if (isSelected) HbWarmCream else Color(0xFF7A4A2B),
-                    fontSize = 10.sp
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    softWrap = false
                   )
                 }
               }
@@ -630,10 +660,11 @@ fun RevenueDashboardScreen(
                   maxLines = 1
                 )
                 Text(
-                  text = "D3 Monotone Spline & Coordinate Scales",
+                  text = "ቀጥታ የገቢ ትንታኔ • Live Revenue Trend",
                   color = GahwaTextSecondary,
                   fontSize = 10.5.sp,
-                  maxLines = 1
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
                 )
               }
 
@@ -792,10 +823,12 @@ fun RevenueDashboardScreen(
                 }
               } else {
                 Text(
-                  text = "D3.js Arc & Pie Category Engine",
+                  text = "የምድብ ገቢ ክፍፍል • Sales by Category",
                   color = HbCaramel,
                   fontSize = 11.sp,
-                  fontWeight = FontWeight.Bold
+                  fontWeight = FontWeight.Bold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
                 )
               }
 
@@ -943,17 +976,21 @@ fun RevenueDashboardScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
               ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                   Text(
                     text = point.label,
                     color = GahwaTextPrimary,
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                   )
                   Text(
                     text = "${point.ordersCount} ትዕዛዞች (${point.dineInCount} መመገቢያ • ${point.takeawayCount} ፓኬጅ)",
                     color = GahwaTextMuted,
-                    fontSize = 11.5.sp
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                   )
                 }
 

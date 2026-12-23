@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +27,7 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestaurantMenu
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableChart
@@ -32,6 +35,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +64,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -73,6 +79,7 @@ import com.example.analytics.FullReportSnapshot
 import com.example.analytics.ReportRangePreset
 import com.example.analytics.ReportsCenterEngine
 import com.example.analytics.TransactionReportRow
+import com.example.model.CloudSyncStatus
 import com.example.ui.CafeViewModel
 import com.example.ui.theme.CardBorder
 import com.example.ui.theme.CardSurface
@@ -118,6 +125,7 @@ fun ReportsCenterScreen(
   val menuItems by viewModel.menuItems.collectAsState()
   val inventory by viewModel.inventory.collectAsState()
   val recipes by viewModel.recipes.collectAsState()
+  val syncStatus by viewModel.syncStatus.collectAsState()
 
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -126,10 +134,20 @@ fun ReportsCenterScreen(
   var customStartMs by remember { mutableStateOf<Long?>(null) }
   var customEndMs by remember { mutableStateOf<Long?>(null) }
   var activeSubTab by remember { mutableStateOf(ReportsSubTab.OVERVIEW) }
+  var isRefreshing by remember { mutableStateOf(false) }
 
   var showDateRangeDialog by remember { mutableStateOf(false) }
   var showExportDialog by remember { mutableStateOf(false) }
   var selectedTransaction by remember { mutableStateOf<TransactionReportRow?>(null) }
+
+  LaunchedEffect(Unit) {
+    if (orders.isEmpty()) {
+      isRefreshing = true
+      viewModel.refreshOrdersFromCloud {
+        isRefreshing = false
+      }
+    }
+  }
 
   val bounds = remember(selectedPreset, customStartMs, customEndMs) {
     ReportsCenterEngine.computeBounds(
@@ -182,6 +200,38 @@ fun ReportsCenterScreen(
               maxLines = 1,
               overflow = TextOverflow.Ellipsis
             )
+          }
+          IconButton(
+            onClick = {
+              if (!isRefreshing) {
+                isRefreshing = true
+                viewModel.refreshOrdersFromCloud { count ->
+                  isRefreshing = false
+                  scope.launch {
+                    snackbarHostState.showSnackbar(
+                      if (count > 0) "ሪፖርቶች ታድሰዋል • Synced $count orders"
+                      else "ከክላውድ አዲስ ግብይት አልተገኘም • No cloud orders found"
+                    )
+                  }
+                }
+              }
+            },
+            modifier = Modifier.testTag("reports_refresh_button")
+          ) {
+            if (isRefreshing) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = HbCaramel
+              )
+            } else {
+              Icon(
+                imageVector = Icons.Default.Refresh,
+                contentDescription = "አድስ • Refresh Orders",
+                tint = HbDarkRoast,
+                modifier = Modifier.size(22.dp)
+              )
+            }
           }
           IconButton(
             onClick = { showDateRangeDialog = true },
@@ -244,6 +294,13 @@ fun ReportsCenterScreen(
                   )
                 }
               } else null,
+              shape = RoundedCornerShape(12.dp),
+              border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = isSelected,
+                borderColor = CardBorder,
+                selectedBorderColor = HbDarkRoast
+              ),
               colors = FilterChipDefaults.filterChipColors(
                 selectedContainerColor = HbDarkRoast,
                 selectedLabelColor = HbFrothWhite,
@@ -251,59 +308,81 @@ fun ReportsCenterScreen(
                 containerColor = HbWarmCream,
                 labelColor = HbDarkRoast
               ),
-              modifier = Modifier.testTag("reports_preset_${preset.name.lowercase()}")
+              modifier = Modifier
+                .heightIn(min = 44.dp)
+                .testTag("reports_preset_${preset.name.lowercase()}")
             )
           }
         }
 
-        // 5-Tab Bar (Amharic primary with compact English subtitle)
-        ScrollableTabRow(
-          selectedTabIndex = activeSubTab.ordinal,
-          containerColor = CardSurface,
-          contentColor = HbDarkRoast,
-          edgePadding = 8.dp,
-          indicator = { tabPositions ->
-            SecondaryIndicator(
-              modifier = Modifier.tabIndicatorOffset(tabPositions[activeSubTab.ordinal]),
-              color = HbCaramel,
-              height = 3.dp
-            )
-          }
+        // Sleek horizontal-scrolling rounded pill 5-Tab Bar (Amharic + English single-line)
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 10.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically
         ) {
           ReportsSubTab.entries.forEach { tab ->
             val selected = activeSubTab == tab
-            Tab(
-              selected = selected,
-              onClick = { activeSubTab = tab },
-              selectedContentColor = HbDarkRoast,
-              unselectedContentColor = TextMutedLabels,
-              modifier = Modifier.testTag("reports_tab_${tab.name.lowercase()}")
+            Row(
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (selected) HbCaramel else HbWarmCream)
+                .border(
+                  width = 1.dp,
+                  color = if (selected) HbCaramel else CardBorder,
+                  shape = RoundedCornerShape(14.dp)
+                )
+                .clickable { activeSubTab = tab }
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag("reports_tab_${tab.name.lowercase()}"),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-              ) {
-                Icon(tab.icon, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Column {
-                  Text(
-                    text = tab.titleAm,
-                    fontSize = 12.sp,
-                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false
-                  )
-                  Text(
-                    text = tab.titleEn,
-                    fontSize = 9.5.sp,
-                    maxLines = 1,
-                    softWrap = false
-                  )
-                }
-              }
+              Icon(
+                imageVector = tab.icon,
+                contentDescription = null,
+                tint = if (selected) HbFrothWhite else HbDarkRoast,
+                modifier = Modifier.size(16.dp)
+              )
+              Text(
+                text = "${tab.titleAm} • ${tab.titleEn}",
+                color = if (selected) HbFrothWhite else HbDarkRoast,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+              )
             }
           }
         }
+      }
+    }
+
+    // Helpful hint when no orders are loaded at all (distinguishes signed-out vs empty sales)
+    if (orders.isEmpty()) {
+      Surface(
+        color = StatusWarningBg,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, StatusWarning.copy(alpha = 0.4f)),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 14.dp, vertical = 8.dp)
+      ) {
+        Text(
+          text = if (syncStatus == CloudSyncStatus.LOCAL_ONLY) {
+            "የቀድሞ ሪፖርቶችን ለማምጣት ከGoogle Sync ጋር ይገናኙ ወይም አድስ ይጫኑ • Sign in or tap Refresh to load cloud history"
+          } else {
+            "እስካሁን የተመዘገበ ግብይት የለም • No orders loaded yet — tap Refresh to re-sync"
+          },
+          color = HbDarkRoast,
+          fontSize = 11.5.sp,
+          fontWeight = FontWeight.Medium,
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        )
       }
     }
 
