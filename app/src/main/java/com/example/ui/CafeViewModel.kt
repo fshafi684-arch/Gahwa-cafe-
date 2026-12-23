@@ -506,7 +506,10 @@ class CafeViewModel(
   }
 
   val totalDailyRevenue: StateFlow<Double> = orders.map { orderList ->
-    orderList.filter { it.cashierVerified }.sumOf { it.total }
+    val now = System.currentTimeMillis()
+    val startOfToday = com.example.analytics.ReportsCenterEngine.startOfDay(now)
+    val endOfToday = com.example.analytics.ReportsCenterEngine.endOfDay(now)
+    orderList.filter { it.cashierVerified && it.timestamp in startOfToday..endOfToday }.sumOf { it.total }
   }.stateIn(viewModelScope, SharingStarted.Lazily, 0.0)
 
   fun getMostlySoldItems(monthFilter: String = "Current Month"): List<SoldItemMetric> {

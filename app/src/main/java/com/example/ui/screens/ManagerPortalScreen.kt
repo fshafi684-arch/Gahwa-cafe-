@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -949,7 +950,7 @@ fun ManagerPortalScreen(
 }
 
 // -------------------------------------------------------------
-// Daily Report Tab Content (Decluttered — Charts, Revenue & Waiter Breakdown)
+// Daily Report Tab Content (Strictly Today's Transactions — Modern & Neat)
 // -------------------------------------------------------------
 @Composable
 private fun DailyReportTabContent(
@@ -963,34 +964,48 @@ private fun DailyReportTabContent(
   onToggleStar: (WaiterProfile) -> Unit
 ) {
   val registeredAccounts by viewModel.registeredAccounts.collectAsState()
-  // The daily report strictly updates only after cashier verifies payments
-  val verifiedOrders = orders.filter { it.cashierVerified }
-  val totalOrdersVerified = verifiedOrders.size
-  val unverifiedServedCount = orders.count { !it.cashierVerified && it.status == OrderStatus.SERVED }
-  val topWaiter = waiters.maxByOrNull { w ->
-    verifiedOrders.filter { it.waiterName.equals(w.name, ignoreCase = true) }.sumOf { it.total }
-  } ?: waiters.firstOrNull()
+  val todayLabel = remember { SimpleDateFormat("EEE, MMM d", Locale.US).format(Date()) }
 
-  // Dynamic category sales from all cashier-verified orders
-  var foodRevenue = 0.0
-  var coffeeRevenue = 0.0
-  var juiceRevenue = 0.0
-  var otherRevenue = 0.0
-
-  verifiedOrders.forEach { order ->
-    order.items.forEach { item ->
-      val n = item.name.lowercase()
-      val itemTotal = item.unitPrice * item.quantity
-      when {
-        n.contains("coffee") || n.contains("buna") || n.contains("tea") || n.contains("shai") -> coffeeRevenue += itemTotal
-        n.contains("juice") || n.contains("spris") || n.contains("smoothie") -> juiceRevenue += itemTotal
-        n.contains("wat") || n.contains("tibs") || n.contains("injera") || n.contains("kitfo") || n.contains("firfir") || n.contains("platter") -> foodRevenue += itemTotal
-        else -> otherRevenue += itemTotal
+  // Strictly scope ALL daily metrics, charts, and waiter lists to TODAY's local day window
+  val todayOrders = remember(orders) {
+    val now = System.currentTimeMillis()
+    val startOfToday = com.example.analytics.ReportsCenterEngine.startOfDay(now)
+    val endOfToday = com.example.analytics.ReportsCenterEngine.endOfDay(now)
+    orders.filter { it.timestamp in startOfToday..endOfToday }
+  }
+  val verifiedTodayOrders = remember(todayOrders) {
+    todayOrders.filter { it.cashierVerified }
+  }
+  val todayRevenueValue = remember(verifiedTodayOrders) {
+    verifiedTodayOrders.sumOf { it.total }
+  }
+  val todayCashRevenue = remember(verifiedTodayOrders) {
+    verifiedTodayOrders
+      .filter { (it.cashierVerificationMethod ?: it.paymentMethod) == PaymentMethod.CASH }
+      .sumOf { it.total }
+  }
+  val todayDigitalRevenue = remember(verifiedTodayOrders) {
+    verifiedTodayOrders
+      .filter {
+        val m = it.cashierVerificationMethod ?: it.paymentMethod
+        m == PaymentMethod.TELEBIRR || m == PaymentMethod.CBE_BIRR
       }
+      .sumOf { it.total }
+  }
+  val totalOrdersVerified = verifiedTodayOrders.size
+  val avgOrderValue = if (totalOrdersVerified > 0) todayRevenueValue / totalOrdersVerified else 0.0
+  val unverifiedServedCount = remember(todayOrders) {
+    todayOrders.count { !it.cashierVerified && it.status == OrderStatus.SERVED }
+  }
+
+  val pendingApprovalCount = remember(registeredAccounts) {
+    registeredAccounts.count { acc ->
+      val rl = acc.role.lowercase()
+      !rl.contains("manager") && !acc.role.contains("ስራ አስኪያጅ") && !acc.isApproved
     }
   }
 
-  val totalCatRev = (foodRevenue + coffeeRevenue + juiceRevenue + otherRevenue).coerceAtLeast(0.0)
+  val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
 
   AdaptiveContainer(modifier = Modifier.fillMaxSize()) { paneSpec ->
     Box(
@@ -1002,343 +1017,410 @@ private fun DailyReportTabContent(
           .widthIn(max = 1200.dp)
           .fillMaxWidth()
           .fillMaxHeight()
-          .padding(horizontal = if (paneSpec.isTabletOrWide) 12.dp else 20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+          .padding(horizontal = if (paneSpec.isTabletOrWide) 14.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
       ) {
-    // Optional notice when served orders are awaiting cashier payment verification
-    if (unverifiedServedCount > 0) {
-      item {
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(containerColor = Color(0xFF2E1C12)),
-          border = BorderStroke(1.dp, Color(0xFFD97706)),
-          modifier = Modifier.fillMaxWidth()
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
+        item { Spacer(modifier = Modifier.height(2.dp)) }
+
+        // 1. MODERN DAILY REVENUE HERO CARD (Today Only)
+        item {
+          Card(
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = HbDarkRoast),
+            border = BorderStroke(1.dp, Color(0xFF431D0C)),
+            modifier = Modifier.fillMaxWidth()
           ) {
-            Icon(
-              imageVector = Icons.Default.Schedule,
-              contentDescription = "Pending cashier verification",
-              tint = Color(0xFFFBBF24),
-              modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column {
-              Text(
-                text = "$unverifiedServedCount ትዕዛዞች በካሼር ክፍያ ማረጋገጫ በመጠባበቅ ላይ",
-                color = Color(0xFFFBBF24),
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Bold
-              )
-              Text(
-                text = "ካሼሩ ክፍያ ሲያረጋግጥ የዕለት ሪፖርትና D3 ቻርት ወዲያውኑ ይዘምናሉ። (Updates upon cashier verification)",
-                color = HbWarmCream.copy(alpha = 0.85f),
-                fontSize = 11.sp
-              )
-            }
-          }
-        }
-      }
-    }
-
-    // 1. REVENUE HEADER CARD (#5E2A12 - Deep Roast Card)
-    item {
-      Card(
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = HbDarkRoast),
-        border = BorderStroke(1.dp, Color(0xFF431D0C)),
-        modifier = Modifier.fillMaxWidth()
-      ) {
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(22.dp)
-        ) {
-          Text(
-            text = "TODAY'S TOTAL REVENUE (በካሼር የተረጋገጠ)",
-            color = HbWarmCream,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.sp
-          )
-
-          Spacer(modifier = Modifier.height(6.dp))
-
-          Text(
-            text = "${totalRevenue.toInt()} ETB",
-            color = HbFrothWhite,
-            fontSize = 38.sp,
-            fontWeight = FontWeight.ExtraBold
-          )
-
-          Spacer(modifier = Modifier.height(8.dp))
-
-          Row(
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Icon(
-              imageVector = Icons.AutoMirrored.Filled.TrendingUp,
-              contentDescription = "Trending Up",
-              tint = HbCaramel,
-              modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              text = if (totalOrdersVerified > 0) "በካሼር የተረጋገጡ ክፍያዎች (Updated after cashier verifies payment)" else "ካሼሩ ክፍያ እስኪያረጋግጥ ይጠብቃል (Awaiting cashier verified payments)",
-              color = HbWarmCream,
-              fontSize = 13.sp
-            )
-          }
-
-          Spacer(modifier = Modifier.height(18.dp))
-
-          // Operational metrics row
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-          ) {
-            DailyMetricPill(label = "VERIFIED ORDERS", value = "$totalOrdersVerified Orders")
-            DailyMetricPill(label = "STAFF ON SHIFT", value = "${waiters.size} Waiters")
-            val topRev = topWaiter?.let { tw ->
-              verifiedOrders.filter { it.waiterName.equals(tw.name, ignoreCase = true) }.sumOf { it.total }
-            } ?: 0.0
-            DailyMetricPill(
-              label = "TOP WAITER",
-              value = if (topWaiter != null) {
-                if (topRev > 0) "${topWaiter.name} (${topRev.toInt()} ETB)" else "${topWaiter.name} (0 ETB)"
-              } else {
-                "No Waiters"
-              }
-            )
-          }
-        }
-      }
-    }
-
-    // Quick tools like PDF Export are tucked inside the Hamburger Menu to keep this view focused
-
-    // 2 & 3. ANIMATED INCOME DONUT CHART & HOURLY SALES VELOCITY
-    item {
-      val hourlyPoints = remember(orders) {
-        RevenueAnalytics.calculateHourlyTrend(orders.filter { it.cashierVerified })
-      }
-      val donutCard: @Composable (Modifier) -> Unit = { cardModifier ->
-        Card(
-          shape = RoundedCornerShape(22.dp),
-          colors = CardDefaults.cardColors(containerColor = Color.White),
-          elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
-          border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
-          modifier = cardModifier.testTag("manager_income_chart_card")
-        ) {
-          Box(modifier = Modifier.padding(18.dp)) {
-            IncomeDonutChartView(
-              orders = orders,
-              menuItems = menuItems,
-              initialTimeframe = IncomeTimeframe.DAILY,
-              isDialog = false,
-              onExpand = onOpenIncomeChart
-            )
-          }
-        }
-      }
-
-      if (paneSpec.maxWidth >= 780.dp) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Max),
-          horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-          donutCard(Modifier.weight(1.15f).fillMaxHeight())
-          RechartsMiniVelocitySparkline(
-            points = hourlyPoints,
-            onExpandFullDashboard = {
-              viewModel.setManagerTab(ManagerTab.MONTHLY_GRAPH)
-            },
-            modifier = Modifier
-              .weight(0.85f)
-              .fillMaxHeight()
-          )
-        }
-      } else {
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-          donutCard(Modifier.fillMaxWidth())
-          RechartsMiniVelocitySparkline(
-            points = hourlyPoints,
-            onExpandFullDashboard = {
-              viewModel.setManagerTab(ManagerTab.MONTHLY_GRAPH)
-            }
-          )
-        }
-      }
-    }
-
-    // Compact shortcut pill ONLY when staff accounts are waiting for approval (full controls live in Hamburger Menu -> Staff & Access)
-    val pendingApprovalCount = registeredAccounts.count { acc ->
-      val rl = acc.role.lowercase()
-      !rl.contains("manager") && !acc.role.contains("ስራ አስኪያጅ") && !acc.isApproved
-    }
-    if (pendingApprovalCount > 0) {
-      item {
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFBEB)),
-          border = BorderStroke(1.dp, Color(0xFFD97706)),
-          modifier = Modifier
-            .fillMaxWidth()
-            .clickable { viewModel.setManagerTab(ManagerTab.SECURITY) }
-            .testTag("manager_dashboard_approvals_card")
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-          ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              modifier = Modifier.weight(1f)
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp)
             ) {
-              Icon(
-                imageVector = Icons.Default.AdminPanelSettings,
-                contentDescription = "Pending Staff Approvals",
-                tint = Color(0xFFB45309),
-                modifier = Modifier.size(20.dp)
-              )
-              Spacer(modifier = Modifier.width(10.dp))
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Text(
+                  text = "የዛሬ ጠቅላላ ገቢ • TODAY'S REVENUE",
+                  color = HbWarmCream,
+                  fontSize = 11.5.sp,
+                  fontWeight = FontWeight.Bold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f)
+                )
+                Box(
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF431D0C))
+                    .border(1.dp, Color(0xFF7C3818), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                  Text(
+                    text = todayLabel,
+                    color = HbFrothWhite,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                  )
+                }
+              }
+
+              Spacer(modifier = Modifier.height(10.dp))
+
               Text(
-                text = "$pendingApprovalCount ሰራተኞች ማረጋገጫ ይጠብቃሉ • Tap for Staff & Access",
-                color = HbDarkRoast,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold
+                text = "${fmtEtb(todayRevenueValue)}",
+                color = HbFrothWhite,
+                fontSize = 34.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
               )
+
+              Spacer(modifier = Modifier.height(4.dp))
+
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Filled.TrendingUp,
+                  contentDescription = null,
+                  tint = HbCaramel,
+                  modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                  text = if (totalOrdersVerified > 0) {
+                    "ዛሬ በካሼር የተረጋገጡ ግብይቶች ብቻ"
+                  } else {
+                    "ዛሬ የተረጋገጠ ሽያጭ ገና የለም • No sales yet today"
+                  },
+                  color = HbWarmCream.copy(alpha = 0.9f),
+                  fontSize = 12.sp,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+              }
+
+              Spacer(modifier = Modifier.height(16.dp))
+
+              // Spacious 2x2 horizontal-safe KPI grid (no cramped 3-column wrapping)
+              Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                  DailyMetricPill(
+                    label = "ትዕዛዞች • ORDERS",
+                    value = "$totalOrdersVerified",
+                    modifier = Modifier.weight(1f)
+                  )
+                  DailyMetricPill(
+                    label = "አማካይ • AVG ORDER",
+                    value = fmtEtb(avgOrderValue),
+                    modifier = Modifier.weight(1f)
+                  )
+                }
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                  DailyMetricPill(
+                    label = "ጥሬ ገንዘብ • CASH",
+                    value = fmtEtb(todayCashRevenue),
+                    modifier = Modifier.weight(1f)
+                  )
+                  DailyMetricPill(
+                    label = "ዲጂታል • TELEBIRR / CBE",
+                    value = fmtEtb(todayDigitalRevenue),
+                    modifier = Modifier.weight(1f)
+                  )
+                }
+              }
             }
-            Text(
-              text = "ክፈት",
-              color = Color(0xFFB45309),
-              fontSize = 12.sp,
-              fontWeight = FontWeight.ExtraBold
-            )
           }
         }
-      }
-    }
 
-    // 4. WAITERS SERVICE BREAKDOWN LIST (Matching Screenshot 3 - Verified Payments)
-    if (paneSpec.maxWidth >= 720.dp) {
-      items(waiters.chunked(2), key = { row -> row.joinToString("-") { it.id } }) { rowWaiters ->
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Max),
-          horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-          rowWaiters.forEach { waiter ->
-            val waiterVerifiedOrders = verifiedOrders.filter { it.waiterName.equals(waiter.name, ignoreCase = true) }
-            val dynamicSections = waiterVerifiedOrders.map { order ->
-              val methodLabel = order.cashierVerificationMethod?.amharic ?: (if (order.paymentMethod == PaymentMethod.CASH) "ጥሬ ገንዘብ" else "ባንክ/ቴሌብር")
-              HistoricalServedSection(
-                tableTitle = "Table ${order.tableNumber} (${order.tableLocation}) • $methodLabel ተረጋግጧል",
-                amount = order.total,
-                itemsSummary = order.items.map { "• ${it.quantity}x ${it.name} (${(it.unitPrice * it.quantity).toInt()} ETB)" }
+        // Compact notice ONLY when TODAY has served orders awaiting cashier verification
+        if (unverifiedServedCount > 0) {
+          item {
+            Card(
+              shape = RoundedCornerShape(14.dp),
+              colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFBEB)),
+              border = BorderStroke(1.dp, Color(0xFFD97706)),
+              modifier = Modifier.fillMaxWidth()
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Schedule,
+                  contentDescription = "Pending verification",
+                  tint = Color(0xFFB45309),
+                  modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                  text = "ዛሬ $unverifiedServedCount ትዕዛዞች የካሼር ማረጋገጫ ይጠብቃሉ",
+                  color = HbDarkRoast,
+                  fontSize = 12.5.sp,
+                  fontWeight = FontWeight.Bold,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f)
+                )
+              }
+            }
+          }
+        }
+
+        // Compact shortcut pill ONLY when staff accounts are waiting for approval
+        if (pendingApprovalCount > 0) {
+          item {
+            Card(
+              shape = RoundedCornerShape(14.dp),
+              colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFBEB)),
+              border = BorderStroke(1.dp, Color(0xFFD97706)),
+              modifier = Modifier
+                .fillMaxWidth()
+                .clickable { viewModel.setManagerTab(ManagerTab.SECURITY) }
+                .testTag("manager_dashboard_approvals_card")
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+              ) {
+                Icon(
+                  imageVector = Icons.Default.AdminPanelSettings,
+                  contentDescription = "Pending Staff Approvals",
+                  tint = Color(0xFFB45309),
+                  modifier = Modifier.size(20.dp)
+                )
+                Text(
+                  text = "$pendingApprovalCount ሰራተኞች ማረጋገጫ ይጠብቃሉ",
+                  color = HbDarkRoast,
+                  fontSize = 12.5.sp,
+                  fontWeight = FontWeight.Bold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f)
+                )
+                Text(
+                  text = "ክፈት →",
+                  color = Color(0xFFB45309),
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.ExtraBold,
+                  maxLines = 1,
+                  softWrap = false
+                )
+              }
+            }
+          }
+        }
+
+        // 2 & 3. TODAY'S PROFIT DONUT & HOURLY SALES (Today Only!)
+        item {
+          val hourlyPoints = remember(verifiedTodayOrders) {
+            RevenueAnalytics.calculateHourlyTrend(verifiedTodayOrders)
+          }
+          val donutCard: @Composable (Modifier) -> Unit = { cardModifier ->
+            Card(
+              shape = RoundedCornerShape(20.dp),
+              colors = CardDefaults.cardColors(containerColor = Color.White),
+              elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+              border = BorderStroke(1.dp, Color(0xFFDEC3A6)),
+              modifier = cardModifier.testTag("manager_income_chart_card")
+            ) {
+              Box(modifier = Modifier.padding(16.dp)) {
+                IncomeDonutChartView(
+                  orders = todayOrders,
+                  menuItems = menuItems,
+                  initialTimeframe = IncomeTimeframe.DAILY,
+                  isDialog = false,
+                  onExpand = onOpenIncomeChart
+                )
+              }
+            }
+          }
+
+          if (paneSpec.maxWidth >= 780.dp) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
+              horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+              donutCard(Modifier.weight(1.15f).fillMaxHeight())
+              RechartsMiniVelocitySparkline(
+                points = hourlyPoints,
+                onExpandFullDashboard = {
+                  viewModel.setManagerTab(ManagerTab.MONTHLY_GRAPH)
+                },
+                modifier = Modifier
+                  .weight(0.85f)
+                  .fillMaxHeight()
               )
             }
-            val liveRevenue = waiterVerifiedOrders.sumOf { it.total }
-            val liveOrdersCount = waiterVerifiedOrders.size
+          } else {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+              donutCard(Modifier.fillMaxWidth())
+              RechartsMiniVelocitySparkline(
+                points = hourlyPoints,
+                onExpandFullDashboard = {
+                  viewModel.setManagerTab(ManagerTab.MONTHLY_GRAPH)
+                }
+              )
+            }
+          }
+        }
+
+        // Section Header: Today's Waiter Breakdown
+        if (waiters.isNotEmpty()) {
+          item {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Text(
+                text = "የዛሬ አስተናጋጆች ሪፖርት",
+                color = GahwaTextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                text = "${waiters.size} ሰራተኞች",
+                color = GahwaTextSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+              )
+            }
+          }
+        }
+
+        // 4. WAITERS SERVICE BREAKDOWN LIST (Today's Verified Orders Only)
+        val sortedWaiters = waiters.sortedByDescending { w ->
+          verifiedTodayOrders.filter { it.waiterName.equals(w.name, ignoreCase = true) }.sumOf { it.total }
+        }
+        if (paneSpec.maxWidth >= 720.dp) {
+          items(sortedWaiters.chunked(2), key = { row -> row.joinToString("-") { it.id } }) { rowWaiters ->
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
+              horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+              rowWaiters.forEach { waiter ->
+                val waiterTodayOrders = verifiedTodayOrders
+                  .filter { it.waiterName.equals(waiter.name, ignoreCase = true) }
+                  .sortedByDescending { it.timestamp }
+                val dynamicSections = waiterTodayOrders.map { order ->
+                  val methodLabel = order.cashierVerificationMethod?.amharic
+                    ?: order.paymentMethod?.amharic
+                    ?: "ክፍያ"
+                  val whereLabel = if (order.isTakeaway) "መውሰጃ" else "ጠረጴዛ ${order.tableNumber}"
+                  HistoricalServedSection(
+                    tableTitle = "#${order.orderNumber} • $whereLabel • ${timeFmt.format(Date(order.timestamp))} • $methodLabel",
+                    amount = order.total,
+                    itemsSummary = listOf(order.items.joinToString(" · ") { "${it.quantity}x ${it.name}" })
+                  )
+                }
+                val liveRevenue = waiterTodayOrders.sumOf { it.total }
+                val liveOrdersCount = waiterTodayOrders.size
+
+                WaiterServiceBreakdownCard(
+                  waiter = waiter.copy(revenueGenerated = liveRevenue, ordersServedToday = liveOrdersCount),
+                  sections = dynamicSections,
+                  onRecognize = { onRecognize(waiter) },
+                  onToggleStar = { onToggleStar(waiter) },
+                  modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                )
+              }
+              if (rowWaiters.size == 1) {
+                Spacer(modifier = Modifier.weight(1f))
+              }
+            }
+          }
+        } else {
+          items(sortedWaiters, key = { it.id }) { waiter ->
+            val waiterTodayOrders = verifiedTodayOrders
+              .filter { it.waiterName.equals(waiter.name, ignoreCase = true) }
+              .sortedByDescending { it.timestamp }
+            val dynamicSections = waiterTodayOrders.map { order ->
+              val methodLabel = order.cashierVerificationMethod?.amharic
+                ?: order.paymentMethod?.amharic
+                ?: "ክፍያ"
+              val whereLabel = if (order.isTakeaway) "መውሰጃ" else "ጠረጴዛ ${order.tableNumber}"
+              HistoricalServedSection(
+                tableTitle = "#${order.orderNumber} • $whereLabel • ${timeFmt.format(Date(order.timestamp))} • $methodLabel",
+                amount = order.total,
+                itemsSummary = listOf(order.items.joinToString(" · ") { "${it.quantity}x ${it.name}" })
+              )
+            }
+            val liveRevenue = waiterTodayOrders.sumOf { it.total }
+            val liveOrdersCount = waiterTodayOrders.size
 
             WaiterServiceBreakdownCard(
               waiter = waiter.copy(revenueGenerated = liveRevenue, ordersServedToday = liveOrdersCount),
               sections = dynamicSections,
               onRecognize = { onRecognize(waiter) },
-              onToggleStar = { onToggleStar(waiter) },
-              modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
+              onToggleStar = { onToggleStar(waiter) }
             )
           }
-          if (rowWaiters.size == 1) {
-            Spacer(modifier = Modifier.weight(1f))
-          }
-        }
-      }
-    } else {
-      waiters.forEach { waiter ->
-        val waiterVerifiedOrders = verifiedOrders.filter { it.waiterName.equals(waiter.name, ignoreCase = true) }
-        val dynamicSections = waiterVerifiedOrders.map { order ->
-          val methodLabel = order.cashierVerificationMethod?.amharic ?: (if (order.paymentMethod == PaymentMethod.CASH) "ጥሬ ገንዘብ" else "ባንክ/ቴሌብር")
-          HistoricalServedSection(
-            tableTitle = "Table ${order.tableNumber} (${order.tableLocation}) • $methodLabel ተረጋግጧል",
-            amount = order.total,
-            itemsSummary = order.items.map { "• ${it.quantity}x ${it.name} (${(it.unitPrice * it.quantity).toInt()} ETB)" }
-          )
         }
 
-        val liveRevenue = waiterVerifiedOrders.sumOf { it.total }
-        val liveOrdersCount = waiterVerifiedOrders.size
-
-        item(key = waiter.id) {
-          WaiterServiceBreakdownCard(
-            waiter = waiter.copy(revenueGenerated = liveRevenue, ordersServedToday = liveOrdersCount),
-            sections = dynamicSections,
-            onRecognize = { onRecognize(waiter) },
-            onToggleStar = { onToggleStar(waiter) }
-          )
-        }
+        item { Spacer(modifier = Modifier.height(28.dp)) }
       }
     }
-
-    item {
-      Spacer(modifier = Modifier.height(30.dp))
-    }
-  }
-  }
   }
 }
 
 @Composable
-private fun DailyMetricPill(label: String, value: String) {
+private fun DailyMetricPill(
+  label: String,
+  value: String,
+  modifier: Modifier = Modifier
+) {
   Column(
-    modifier = Modifier
-      .clip(RoundedCornerShape(10.dp))
+    modifier = modifier
+      .clip(RoundedCornerShape(12.dp))
       .background(Color(0xFF431D0C))
-      .border(1.dp, Color(0xFF7C3818), RoundedCornerShape(10.dp))
-      .padding(horizontal = 10.dp, vertical = 8.dp)
+      .border(1.dp, Color(0xFF7C3818), RoundedCornerShape(12.dp))
+      .padding(horizontal = 12.dp, vertical = 10.dp)
   ) {
     Text(
       text = label,
-      color = HbWarmCream,
-      fontSize = 9.sp,
-      fontWeight = FontWeight.Bold
+      color = HbWarmCream.copy(alpha = 0.85f),
+      fontSize = 9.5.sp,
+      fontWeight = FontWeight.Bold,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis
     )
-    Spacer(modifier = Modifier.height(2.dp))
+    Spacer(modifier = Modifier.height(3.dp))
     Text(
       text = value,
       color = HbFrothWhite,
-      fontSize = 11.5.sp,
-      fontWeight = FontWeight.SemiBold
+      fontSize = 14.sp,
+      fontWeight = FontWeight.ExtraBold,
+      maxLines = 1,
+      softWrap = false,
+      overflow = TextOverflow.Ellipsis
     )
-  }
-}
-
-@Composable
-private fun CategoryLegendItem(color: Color, title: String, amount: String) {
-  Row(verticalAlignment = Alignment.CenterVertically) {
-    Box(
-      modifier = Modifier
-        .size(9.dp)
-        .clip(CircleShape)
-        .background(color)
-    )
-    Spacer(modifier = Modifier.width(6.dp))
-    Column {
-      Text(text = title, color = GahwaTextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-      Text(text = amount, color = GahwaTextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-    }
   }
 }
 
@@ -1351,156 +1433,212 @@ private fun WaiterServiceBreakdownCard(
   modifier: Modifier = Modifier
 ) {
   Card(
-    shape = RoundedCornerShape(20.dp),
+    shape = RoundedCornerShape(18.dp),
     colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
+    border = BorderStroke(1.dp, Color(0xFFDEC3A6)),
     modifier = modifier.fillMaxWidth()
   ) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(18.dp)
+        .padding(16.dp)
     ) {
-      // Header: Avatar, Name, Orders count, Revenue
+      // Header: Avatar, weighted Name/Meta column, right-aligned Revenue (never wraps vertically)
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(12.dp)
+        Box(
+          modifier = Modifier
+            .size(42.dp)
+            .clip(CircleShape)
+            .background(HbCaramel),
+          contentAlignment = Alignment.Center
         ) {
-          // Gold Circular Avatar with Initial
-          Box(
-            modifier = Modifier
-              .size(46.dp)
-              .clip(CircleShape)
-              .background(GahwaGold),
-            contentAlignment = Alignment.Center
+          Text(
+            text = waiter.initial,
+            color = HbFrothWhite,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
+          )
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
           ) {
             Text(
-              text = waiter.initial,
-              color = Color(0xFF1E120B),
-              fontSize = 20.sp,
-              fontWeight = FontWeight.Bold
+              text = waiter.name,
+              color = GahwaTextPrimary,
+              fontSize = 16.sp,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f, fill = false)
             )
-          }
-
-          Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(HbWarmCream)
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
               Text(
-                text = waiter.name,
-                color = GahwaTextPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
+                text = waiter.section,
+                color = HbDarkRoast,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
               )
-              Spacer(modifier = Modifier.width(6.dp))
-              Box(
-                modifier = Modifier
-                  .clip(RoundedCornerShape(6.dp))
-                  .background(GahwaGold.copy(alpha = 0.2f))
-                  .padding(horizontal = 6.dp, vertical = 2.dp)
-              ) {
-                Text(
-                  text = waiter.section,
-                  color = GahwaGold,
-                  fontSize = 11.sp,
-                  fontWeight = FontWeight.Bold
-                )
-              }
             }
-            Text(
-              text = "${waiter.ordersServedToday} orders served today • ክፍል: ${waiter.section}",
-              color = GahwaTextSecondary,
-              fontSize = 12.sp
-            )
           }
+          Text(
+            text = "${waiter.ordersServedToday} የዛሬ ትዕዛዞች",
+            color = GahwaTextSecondary,
+            fontSize = 11.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
         }
 
         Column(horizontalAlignment = Alignment.End) {
           Text(
-            text = "REVENUE",
-            color = GahwaTextSecondary,
-            fontSize = 11.sp,
+            text = "የዛሬ ገቢ",
+            color = GahwaTextMuted,
+            fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = 0.5.sp
+            maxLines = 1,
+            softWrap = false
           )
           Text(
-            text = "${waiter.revenueGenerated.toInt()} ETB",
-            color = GahwaGold,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.ExtraBold
+            text = fmtEtb(waiter.revenueGenerated),
+            color = HbDarkRoast,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+            softWrap = false
           )
         }
       }
 
-      Spacer(modifier = Modifier.height(16.dp))
+      // Honors pills (compact, single-line)
+      if (waiter.isStarOfTheDay || waiter.isRecognized) {
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+          if (waiter.isStarOfTheDay) {
+            Row(
+              modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFFFEF3C7))
+                .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFFD97706), modifier = Modifier.size(13.dp))
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(
+                text = "የቀኑ ምርጥ",
+                color = Color(0xFF92400E),
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+              )
+            }
+          }
+          if (waiter.isRecognized) {
+            Row(
+              modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFFEDE9FE))
+                .border(1.dp, Color(0xFF8B5CF6), RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFF7C3AED), modifier = Modifier.size(13.dp))
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(
+                text = "ልዩ እውቅና",
+                color = Color(0xFF5B21B6),
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+              )
+            }
+          }
+        }
+      }
 
-      // Section label: ITEMS SERVED & TABLES
-      Text(
-        text = "ITEMS SERVED & TABLES",
-        color = GahwaTextSecondary,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 0.5.sp
-      )
+      Spacer(modifier = Modifier.height(12.dp))
 
-      Spacer(modifier = Modifier.height(10.dp))
-
-      // Subcards for each table served
+      // Today's verified transactions list
       if (sections.isEmpty()) {
         Box(
           modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(HbWarmCream)
-            .border(1.dp, Color(0xFFDEC3A6), RoundedCornerShape(12.dp))
-            .padding(14.dp)
+            .background(Color(0xFFFAF2E8))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
           Text(
-            text = "No orders served yet today • Ready for tables",
+            text = "ዛሬ የተረጋገጠ ግብይት የለም • No verified sales today",
             color = GahwaTextMuted,
-            fontSize = 12.5.sp
+            fontSize = 11.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
           )
         }
       } else {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
           sections.forEach { section ->
-            Box(
+            Column(
               modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(HbWarmCream)
-                .border(1.dp, Color(0xFFDEC3A6), RoundedCornerShape(12.dp))
-                .padding(14.dp)
+                .background(Color(0xFFFAF2E8))
+                .border(1.dp, Color(0xFFEAD9C5), RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 9.dp)
             ) {
-              Column {
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  verticalAlignment = Alignment.CenterVertically
-                ) {
-                  Text(
-                    text = section.tableTitle,
-                    color = GahwaTextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                  )
-                  Text(
-                    text = "${section.amount.toInt()} ETB",
-                    color = GahwaGold,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                  )
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                section.itemsSummary.forEach { itemText ->
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Text(
+                  text = section.tableTitle,
+                  color = GahwaTextPrimary,
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.Bold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f)
+                )
+                Text(
+                  text = fmtEtb(section.amount),
+                  color = HbCaramel,
+                  fontSize = 12.5.sp,
+                  fontWeight = FontWeight.ExtraBold,
+                  maxLines = 1,
+                  softWrap = false
+                )
+              }
+              section.itemsSummary.forEach { itemText ->
+                if (itemText.isNotBlank()) {
+                  Spacer(modifier = Modifier.height(2.dp))
                   Text(
                     text = itemText,
                     color = GahwaTextSecondary,
-                    fontSize = 12.5.sp
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                   )
                 }
               }
@@ -1509,145 +1647,61 @@ private fun WaiterServiceBreakdownCard(
         }
       }
 
-      // Honors status badges (if awarded)
-      if (waiter.isStarOfTheDay || waiter.isRecognized) {
-        Spacer(modifier = Modifier.height(12.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          if (waiter.isStarOfTheDay) {
-            Box(
-              modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFFFEF3C7))
-                .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(10.dp))
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                  imageVector = Icons.Default.Star,
-                  contentDescription = null,
-                  tint = Color(0xFFD97706),
-                  modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Column {
-                  Text(
-                    text = "የቀኑ ምርጥ አስተናጋጅ (Star of the Day)",
-                    color = Color(0xFF92400E),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                  )
-                  val starTime = waiter.formattedStarTime()
-                  if (starTime.isNotEmpty()) {
-                    Text(
-                      text = "የተሸለመበት: $starTime",
-                      color = Color(0xFFB45309),
-                      fontSize = 11.sp
-                    )
-                  }
-                }
-              }
-            }
-          }
-          if (waiter.isRecognized) {
-            Box(
-              modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFFEDE9FE))
-                .border(1.dp, Color(0xFF8B5CF6), RoundedCornerShape(10.dp))
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                  imageVector = Icons.Default.Star,
-                  contentDescription = null,
-                  tint = Color(0xFF7C3AED),
-                  modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Column {
-                  Text(
-                    text = "የስራ አስኪያጅ ልዩ እውቅና (Manager Recognition)",
-                    color = Color(0xFF5B21B6),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                  )
-                  val note = waiter.recognitionNote
-                  if (!note.isNullOrBlank()) {
-                    Text(
-                      text = "\"$note\"",
-                      color = Color(0xFF6D28D9),
-                      fontSize = 11.sp,
-                      fontWeight = FontWeight.Medium
-                    )
-                  }
-                  val recTime = waiter.formattedRecognizedTime()
-                  if (recTime.isNotEmpty()) {
-                    Text(
-                      text = "የተሰጠበት: $recTime",
-                      color = Color(0xFF7C3AED),
-                      fontSize = 10.5.sp
-                    )
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
+      Spacer(modifier = Modifier.height(12.dp))
 
-      Spacer(modifier = Modifier.height(14.dp))
-
-      // Action Buttons at bottom of card
+      // Clean 48.dp touch-target action buttons
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
-        // Star of the Day button
         Box(
           modifier = Modifier
             .weight(1f)
-            .clip(RoundedCornerShape(20.dp))
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
             .background(if (waiter.isStarOfTheDay) Color(0xFFF59E0B) else HbWarmCream)
-            .border(1.dp, if (waiter.isStarOfTheDay) Color(0xFFB45309) else Color(0xFFDEC3A6), RoundedCornerShape(20.dp))
+            .border(1.dp, if (waiter.isStarOfTheDay) Color(0xFFB45309) else Color(0xFFDEC3A6), RoundedCornerShape(12.dp))
             .clickable { onToggleStar() }
-            .padding(vertical = 8.dp),
-          contentAlignment = Alignment.Center
-        ) {
-          Text(
-            text = if (waiter.isStarOfTheDay) "Star (ንቁ)" else "Star አድርግ",
-            color = if (waiter.isStarOfTheDay) HbFrothWhite else HbDarkRoast,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold
-          )
-        }
-
-        // Recognize Button
-        Box(
-          modifier = Modifier
-            .weight(1.1f)
-            .clip(RoundedCornerShape(20.dp))
-            .background(if (waiter.isRecognized) Color(0xFF7C3AED) else HbCaramel)
-            .clickable { onRecognize() }
-            .padding(vertical = 8.dp),
+            .padding(horizontal = 8.dp),
           contentAlignment = Alignment.Center
         ) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
               imageVector = Icons.Default.Star,
               contentDescription = null,
-              tint = HbFrothWhite,
-              modifier = Modifier.size(14.dp)
+              tint = if (waiter.isStarOfTheDay) HbFrothWhite else HbDarkRoast,
+              modifier = Modifier.size(15.dp)
             )
-            Spacer(modifier = Modifier.width(3.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             Text(
-              text = if (waiter.isRecognized) "እውቅና ተሰጥቷል" else "Recognize",
-              color = HbFrothWhite,
+              text = if (waiter.isStarOfTheDay) "ንቁ ኮከብ" else "ኮከብ",
+              color = if (waiter.isStarOfTheDay) HbFrothWhite else HbDarkRoast,
               fontSize = 12.sp,
-              fontWeight = FontWeight.Bold
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              softWrap = false
             )
           }
+        }
+
+        Box(
+          modifier = Modifier
+            .weight(1f)
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (waiter.isRecognized) Color(0xFF7C3AED) else HbCaramel)
+            .clickable { onRecognize() }
+            .padding(horizontal = 8.dp),
+          contentAlignment = Alignment.Center
+        ) {
+          Text(
+            text = if (waiter.isRecognized) "እውቅና አለ" else "እውቅና ስጥ",
+            color = HbFrothWhite,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
+          )
         }
       }
     }
@@ -2608,46 +2662,52 @@ fun IncomeDonutChartView(
         Spacer(modifier = Modifier.width(36.dp))
       }
       Column(
-        modifier = if (isDialog) Modifier.weight(1f) else Modifier.weight(1f, fill = false),
+        modifier = Modifier.weight(1f),
         horizontalAlignment = if (isDialog) Alignment.CenterHorizontally else Alignment.Start
       ) {
         Text(
-          text = "Cafe Profit Chart",
+          text = "የትርፍ ክፍፍል • Profit",
           color = Color(0xFF1E293B),
-          fontSize = 20.sp,
+          fontSize = 17.sp,
           fontWeight = FontWeight.Bold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
           textAlign = if (isDialog) TextAlign.Center else TextAlign.Start
         )
         Text(
-          text = "የካፌው ትክክለኛ ትርፍ እና የምግብ/መጠጥ ሽያጭ",
+          text = "በምግብና መጠጥ ምድብ",
           color = Color(0xFF64748B),
           fontSize = 11.sp,
           fontWeight = FontWeight.Medium,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
           textAlign = if (isDialog) TextAlign.Center else TextAlign.Start
         )
       }
       if (!isDialog && onExpand != null) {
         Row(
           modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color(0xFFF1F5F9))
+            .clip(RoundedCornerShape(10.dp))
+            .background(HbWarmCream)
             .clickable { onExpand() }
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .padding(horizontal = 10.dp, vertical = 12.dp)
             .testTag("expand_income_chart_btn"),
           verticalAlignment = Alignment.CenterVertically
         ) {
           Icon(
             imageVector = Icons.Default.PieChart,
             contentDescription = "Expand Chart",
-            tint = Color(0xFF3B82F6),
-            modifier = Modifier.size(15.dp)
+            tint = HbCaramel,
+            modifier = Modifier.size(16.dp)
           )
           Spacer(modifier = Modifier.width(4.dp))
           Text(
-            text = "Expand",
-            color = Color(0xFF334155),
+            text = "ሰፋ",
+            color = HbDarkRoast,
             fontSize = 12.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
           )
         }
       }

@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.analytics.CategoryBreakdownSlice
@@ -1015,53 +1016,48 @@ fun RechartsMiniVelocitySparkline(
     modifier = modifier.fillMaxWidth()
   ) {
     Column(modifier = Modifier.padding(16.dp)) {
-      // Header row
+      // Header row (horizontal-safe, clutter-free)
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Column {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-              modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .background(HbCaramel)
-                .padding(horizontal = 6.dp, vertical = 2.dp)
-            ) {
-              Text(
-                text = "D3 / RECHARTS",
-                color = HbFrothWhite,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 0.5.sp
-              )
-            }
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              text = "የዛሬ የሰዓት ሽያጭ ፍጥነት",
-              color = HbFrothWhite,
-              fontSize = 13.5.sp,
-              fontWeight = FontWeight.Bold
-            )
-          }
+        Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = "Hourly Velocity & Realtime Rhythm",
-            color = HbWarmCream,
-            fontSize = 11.sp
+            text = "የዛሬ የሰዓት ሽያጭ",
+            color = HbFrothWhite,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
+          Text(
+            text = "Today's Hourly Sales",
+            color = HbWarmCream.copy(alpha = 0.85f),
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
           )
         }
 
-        Text(
-          text = "ዳሽቦርድ ክፈት →",
-          color = HbCaramel,
-          fontSize = 12.sp,
-          fontWeight = FontWeight.Bold,
+        Box(
           modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF431D0C))
+            .border(1.dp, Color(0xFF7C3818), RoundedCornerShape(10.dp))
             .clickable(onClick = onExpandFullDashboard)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-        )
+            .padding(horizontal = 12.dp, vertical = 14.dp),
+          contentAlignment = Alignment.Center
+        ) {
+          Text(
+            text = "ዳሽቦርድ →",
+            color = HbWarmCream,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
+          )
+        }
       }
 
       Spacer(modifier = Modifier.height(10.dp))
