@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -49,6 +51,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -680,21 +684,29 @@ fun RecipeMatrixTabContent(
   val scope = rememberCoroutineScope()
 
   var searchQuery by remember { mutableStateOf("") }
+  var filterMode by remember { mutableStateOf("ALL") } // ALL, UNLINKED, LINKED
   var linkingMenuItem by remember { mutableStateOf<MenuItem?>(null) }
   var showFabChoiceDialog by remember { mutableStateOf(false) }
   var showAddMenuDialog by remember { mutableStateOf(false) }
   var showPickMenuForLinkDialog by remember { mutableStateOf(false) }
 
   val inventoryMap = remember(inventory) {
-    inventory.associateBy { it.itemName }
+    inventory.associateBy { it.itemName.trim().lowercase() }
   }
 
   val recipesByMenuItem = remember(recipes) {
     recipes.groupBy { it.menuItemId }
   }
 
-  val filteredMenuItems = remember(menuItems, searchQuery) {
-    if (searchQuery.isBlank()) {
+  val totalCount = menuItems.size
+  val linkedCount = remember(menuItems, recipesByMenuItem) {
+    menuItems.count { !recipesByMenuItem[it.id].isNullOrEmpty() }
+  }
+  val unlinkedCount = (totalCount - linkedCount).coerceAtLeast(0)
+  val linkProgress = if (totalCount > 0) linkedCount.toFloat() / totalCount.toFloat() else 1f
+
+  val filteredMenuItems = remember(menuItems, recipesByMenuItem, searchQuery, filterMode) {
+    val bySearch = if (searchQuery.isBlank()) {
       menuItems
     } else {
       menuItems.filter {
@@ -702,6 +714,12 @@ fun RecipeMatrixTabContent(
           it.category.contains(searchQuery, ignoreCase = true)
       }
     }
+    val byStatus = when (filterMode) {
+      "UNLINKED" -> bySearch.filter { recipesByMenuItem[it.id].isNullOrEmpty() }
+      "LINKED" -> bySearch.filter { !recipesByMenuItem[it.id].isNullOrEmpty() }
+      else -> bySearch.sortedBy { if (recipesByMenuItem[it.id].isNullOrEmpty()) 0 else 1 }
+    }
+    byStatus
   }
 
   AdaptiveContainer(modifier = modifier.fillMaxSize()) { spec ->
@@ -726,7 +744,10 @@ fun RecipeMatrixTabContent(
         colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
         border = BorderStroke(1.dp, GahwaSolidCardBorder)
       ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -751,6 +772,142 @@ fun RecipeMatrixTabContent(
             }
             Icon(Icons.Default.MenuBook, contentDescription = null, tint = HbCaramel, modifier = Modifier.size(28.dp))
           }
+
+          // Connection Coverage Bar & Auto-Connect Action
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Text(
+                text = "$linkedCount / $totalCount ሜኑዎች ተያይዘዋል • Connected",
+                color = if (unlinkedCount == 0 && totalCount > 0) GahwaGreen else Color(0xFFD97706),
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+              )
+              Text(
+                text = "${(linkProgress * 100).toInt()}%",
+                color = if (unlinkedCount == 0 && totalCount > 0) GahwaGreen else Color(0xFFD97706),
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                maxLines = 1,
+                softWrap = false
+              )
+            }
+            LinearProgressIndicator(
+              progress = { linkProgress },
+              color = if (unlinkedCount == 0 && totalCount > 0) GahwaGreen else HbCaramel,
+              trackColor = GahwaCardInnerBg,
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(4.dp))
+            )
+
+            if (unlinkedCount > 0 && inventory.isNotEmpty()) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Text(
+                  text = "$unlinkedCount ሜኑዎች ግብዓት አልተያያዙም",
+                  color = GahwaTextSecondary,
+                  fontSize = 11.5.sp,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                OutlinedButton(
+                  onClick = {
+                    val linkedNow = viewModel.autoConnectMatchingMenuItemsToRecipes()
+                    scope.launch {
+                      if (linkedNow > 0) {
+                        snackbarHostState.showSnackbar("$linkedNow ሜኑዎች ከተዛማጅ ጥሬ ዕቃ ጋር ተያይዘዋል!")
+                      } else {
+                        snackbarHostState.showSnackbar("ቀጥታ የሚዛመድ ጥሬ ዕቃ አልተገኘም — '+' በመጫን በእጅ ያገናኙ")
+                      }
+                    }
+                  },
+                  shape = RoundedCornerShape(12.dp),
+                  border = BorderStroke(1.dp, HbCaramel.copy(alpha = 0.7f)),
+                  colors = ButtonDefaults.outlinedButtonColors(contentColor = HbCaramel),
+                  modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("recipe_auto_connect_button")
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Link,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                  )
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text(
+                    text = "አዛምድ • Auto-Connect",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Filter Chips (Horizontal scrolling to avoid vertical wrapping on phones)
+    item {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        val filterOptions = listOf(
+          Triple("ALL", "ሁሉም • All ($totalCount)", GahwaTextPrimary),
+          Triple("UNLINKED", "ያልተያያዘ • Unlinked ($unlinkedCount)", Color(0xFFD97706)),
+          Triple("LINKED", "የተያያዘ • Linked ($linkedCount)", GahwaGreen)
+        )
+        filterOptions.forEach { (key, label, accent) ->
+          val selected = filterMode == key
+          FilterChip(
+            selected = selected,
+            onClick = { filterMode = key },
+            label = {
+              Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false
+              )
+            },
+            shape = RoundedCornerShape(12.dp),
+            colors = FilterChipDefaults.filterChipColors(
+              selectedContainerColor = accent.copy(alpha = 0.16f),
+              selectedLabelColor = accent,
+              containerColor = GahwaCardBg,
+              labelColor = GahwaTextSecondary
+            ),
+            border = FilterChipDefaults.filterChipBorder(
+              enabled = true,
+              selected = selected,
+              borderColor = GahwaSolidCardBorder,
+              selectedBorderColor = accent.copy(alpha = 0.6f)
+            ),
+            modifier = Modifier
+              .heightIn(min = 48.dp)
+              .testTag("recipe_filter_${key.lowercase()}")
+          )
         }
       }
     }
@@ -959,7 +1116,7 @@ fun RecipeMatrixTabContent(
     AddMenuItemDialog(
       onDismiss = { showAddMenuDialog = false },
       onConfirm = { name, category, price, desc ->
-        viewModel.addNewMenuItem(
+        val created = viewModel.addNewMenuItem(
           name = name,
           category = category,
           price = price,
@@ -967,8 +1124,16 @@ fun RecipeMatrixTabContent(
           trackStock = false
         )
         showAddMenuDialog = false
-        scope.launch {
-          snackbarHostState.showSnackbar("'$name' ወደ ሜኑ ተጨምሯል!")
+        val alreadyLinked = viewModel.recipes.value.any { it.menuItemId == created.id }
+        if (!alreadyLinked && inventory.isNotEmpty()) {
+          linkingMenuItem = created
+          scope.launch {
+            snackbarHostState.showSnackbar("'${created.name}' ተጨምሯል — አሁን ግብዓት ያገናኙ")
+          }
+        } else {
+          scope.launch {
+            snackbarHostState.showSnackbar("'$name' ወደ ሜኑ ተጨምሯል!")
+          }
         }
       }
     )
@@ -1014,7 +1179,7 @@ private fun RecipeMatrixItemCard(
 ) {
   var calculatedCogs = 0.0
   itemRecipes.forEach { rec ->
-    val inv = inventoryMap[rec.inventoryItemName]
+    val inv = inventoryMap[rec.inventoryItemName.trim().lowercase()]
     if (inv != null) {
       calculatedCogs += rec.quantityNeeded * inv.unitCost
     }
@@ -1022,6 +1187,7 @@ private fun RecipeMatrixItemCard(
   val effectiveCogs = if (calculatedCogs > 0) calculatedCogs else menuItem.costPrice
   val netProfit = (menuItem.price - effectiveCogs).coerceAtLeast(0.0)
   val marginPercent = if (menuItem.price > 0) (netProfit / menuItem.price) * 100.0 else 0.0
+  val isLinked = itemRecipes.isNotEmpty()
 
   Card(
     modifier = modifier
@@ -1029,7 +1195,10 @@ private fun RecipeMatrixItemCard(
       .testTag("recipe_matrix_item_${menuItem.id}"),
     shape = RoundedCornerShape(16.dp),
     colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
-    border = BorderStroke(1.dp, GahwaSolidCardBorder)
+    border = BorderStroke(
+      1.dp,
+      if (isLinked) GahwaSolidCardBorder else Color(0xFFD97706).copy(alpha = 0.55f)
+    )
   ) {
     Column(modifier = Modifier.padding(14.dp)) {
       Row(
@@ -1046,13 +1215,45 @@ private fun RecipeMatrixItemCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
           )
-          Text(
-            text = menuItem.category,
-            color = GahwaTextMuted,
-            fontSize = 11.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-          )
+          Spacer(modifier = Modifier.height(2.dp))
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            Text(
+              text = menuItem.category,
+              color = GahwaTextMuted,
+              fontSize = 11.5.sp,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f, fill = false)
+            )
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = if (isLinked) GahwaGreen.copy(alpha = 0.14f) else Color(0xFFD97706).copy(alpha = 0.14f)
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+              ) {
+                Icon(
+                  imageVector = if (isLinked) Icons.Default.CheckCircle else Icons.Default.Warning,
+                  contentDescription = null,
+                  tint = if (isLinked) GahwaGreen else Color(0xFFD97706),
+                  modifier = Modifier.size(11.dp)
+                )
+                Text(
+                  text = if (isLinked) "ተያይዟል" else "ያልተያያዘ",
+                  color = if (isLinked) GahwaGreen else Color(0xFFD97706),
+                  fontWeight = FontWeight.Bold,
+                  fontSize = 10.sp,
+                  maxLines = 1,
+                  softWrap = false
+                )
+              }
+            }
+          }
         }
 
         Column(horizontalAlignment = Alignment.End) {
@@ -1134,7 +1335,7 @@ private fun RecipeMatrixItemCard(
         Spacer(modifier = Modifier.height(4.dp))
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
           itemRecipes.forEach { rec ->
-            val inv = inventoryMap[rec.inventoryItemName]
+            val inv = inventoryMap[rec.inventoryItemName.trim().lowercase()]
             val unit = inv?.unit ?: "units"
             val lineCost = if (inv != null) rec.quantityNeeded * inv.unitCost else 0.0
 
@@ -1695,48 +1896,56 @@ fun LinkRecipeIngredientDialog(
           fontSize = 13.sp
         )
 
-        ExposedDropdownMenuBox(
-          expanded = expanded,
-          onExpandedChange = { expanded = it }
-        ) {
-          OutlinedTextField(
-            value = selectedIngredient,
-            onValueChange = {},
-            readOnly = true,
-            label = { Text("ጥሬ ዕቃ ይምረጡ") },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            modifier = Modifier.menuAnchor().fillMaxWidth()
+        if (availableIngredients.isEmpty()) {
+          Text(
+            text = "መጀመሪያ በጥሬ ዕቃዎች ሰንጠረዥ (Inventory Table) ግብዓቶችን ይጨምሩ።\nPlease add raw ingredients in Inventory first.",
+            color = Color(0xFFD97706),
+            fontSize = 12.5.sp
           )
-          ExposedDropdownMenu(
+        } else {
+          ExposedDropdownMenuBox(
             expanded = expanded,
-            onDismissRequest = { expanded = false }
+            onExpandedChange = { expanded = it }
           ) {
-            availableIngredients.forEach { inv ->
-              DropdownMenuItem(
-                text = { Text("${inv.itemName} (${inv.unit})") },
-                onClick = {
-                  selectedIngredient = inv.itemName
-                  validationError = null
-                  expanded = false
-                }
-              )
+            OutlinedTextField(
+              value = selectedIngredient,
+              onValueChange = {},
+              readOnly = true,
+              label = { Text("ጥሬ ዕቃ ይምረጡ") },
+              trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+              modifier = Modifier.menuAnchor().fillMaxWidth()
+            )
+            ExposedDropdownMenu(
+              expanded = expanded,
+              onDismissRequest = { expanded = false }
+            ) {
+              availableIngredients.forEach { inv ->
+                DropdownMenuItem(
+                  text = { Text("${inv.itemName} (${inv.unit})") },
+                  onClick = {
+                    selectedIngredient = inv.itemName
+                    validationError = null
+                    expanded = false
+                  }
+                )
+              }
             }
           }
-        }
 
-        OutlinedTextField(
-          value = quantityStr,
-          onValueChange = {
-            quantityStr = it
-            validationError = null
-          },
-          label = { Text("የሚያስፈልገው መጠን ($unit)") },
-          isError = validationError != null,
-          supportingText = validationError?.let { err -> { Text(err, color = Color(0xFFEF4444)) } },
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth().testTag("recipe_quantity_input")
-        )
+          OutlinedTextField(
+            value = quantityStr,
+            onValueChange = {
+              quantityStr = it
+              validationError = null
+            },
+            label = { Text("የሚያስፈልገው መጠን ($unit)") },
+            isError = validationError != null,
+            supportingText = validationError?.let { err -> { Text(err, color = Color(0xFFEF4444)) } },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("recipe_quantity_input")
+          )
+        }
       }
       }
     },
@@ -1750,6 +1959,7 @@ fun LinkRecipeIngredientDialog(
             else -> onLink(selectedIngredient, qty)
           }
         },
+        enabled = availableIngredients.isNotEmpty(),
         colors = ButtonDefaults.buttonColors(containerColor = HbCaramel),
         modifier = Modifier.testTag("recipe_link_confirm_btn")
       ) {

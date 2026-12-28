@@ -1527,6 +1527,10 @@ class CafeViewModel(
     repository.removeRecipe(menuItemId, ingredientName)
   }
 
+  fun autoConnectMatchingMenuItemsToRecipes(): Int {
+    return repository.autoConnectMatchingMenuItemsToRecipes()
+  }
+
   fun toggleStarOfTheDay(waiterId: String) {
     repository.toggleStarOfTheDay(waiterId)
   }
@@ -1548,8 +1552,8 @@ class CafeViewModel(
     stockQuantity: Int = 50,
     trackStock: Boolean = false,
     lowStockThreshold: Int = 10
-  ) {
-    repository.addMenuItem(name, category, price, description, costPrice, stockQuantity, trackStock, lowStockThreshold)
+  ): MenuItem {
+    return repository.addMenuItem(name, category, price, description, costPrice, stockQuantity, trackStock, lowStockThreshold)
   }
 
   fun updateMenuItem(

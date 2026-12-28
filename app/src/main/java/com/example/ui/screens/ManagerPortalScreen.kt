@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Fastfood
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LocalBar
 import androidx.compose.material.icons.filled.LocalCafe
 import androidx.compose.material.icons.filled.Lock
@@ -117,10 +118,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -158,6 +161,7 @@ import com.example.model.MenuItem
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.PaymentStatus
+import com.example.model.RecipeItem
 import com.example.model.RegisteredStaffAccount
 import com.example.model.StaffInviteCode
 import com.example.model.WaiterProfile
@@ -201,6 +205,8 @@ fun ManagerPortalScreen(
   val currentTab by viewModel.currentManagerTab.collectAsState()
   val orders by viewModel.orders.collectAsState()
   val menuItems by viewModel.menuItems.collectAsState()
+  val recipes by viewModel.recipes.collectAsState()
+  val inventory by viewModel.inventory.collectAsState()
   val totalRevenue by viewModel.totalDailyRevenue.collectAsState()
   val waiters by viewModel.waiters.collectAsState()
   val syncStatus by viewModel.syncStatus.collectAsState()
@@ -220,6 +226,7 @@ fun ManagerPortalScreen(
   var bgAlertsEnabled by remember { mutableStateOf(CafeNotificationHelper.isBackgroundAlertsEnabled(context)) }
   var lastNotifiedSignature by remember { mutableStateOf<String?>(null) }
   var editingItem by remember { mutableStateOf<MenuItem?>(null) }
+  var recipeLinkingItem by remember { mutableStateOf<MenuItem?>(null) }
   var waiterToRecognize by remember { mutableStateOf<WaiterProfile?>(null) }
   val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
@@ -748,8 +755,10 @@ fun ManagerPortalScreen(
               ManagerTab.MENU -> {
                 MenuCatalogTabContent(
                   menuItems = menuItems,
+                  recipes = recipes,
                   onAddNew = { showAddDialog = true },
-                  onEditItem = { item -> editingItem = item }
+                  onEditItem = { item -> editingItem = item },
+                  onLinkRecipe = { item -> recipeLinkingItem = item }
                 )
               }
               ManagerTab.STOCK_PROFIT -> {
@@ -818,10 +827,18 @@ fun ManagerPortalScreen(
     AddMenuItemDialog(
       onDismiss = { showAddDialog = false },
       onConfirm = { name, category, price, desc ->
-        viewModel.addNewMenuItem(name, category, price, desc)
+        val created = viewModel.addNewMenuItem(name, category, price, desc)
         showAddDialog = false
-        scope.launch {
-          snackbarHostState.showSnackbar("Item added to catalog and synced!")
+        val alreadyLinked = viewModel.recipes.value.any { it.menuItemId == created.id }
+        if (!alreadyLinked && inventory.isNotEmpty()) {
+          recipeLinkingItem = created
+          scope.launch {
+            snackbarHostState.showSnackbar("'${created.name}' ተጨምሯል — አሁን ግብዓት ያገናኙ (Link Recipe)")
+          }
+        } else {
+          scope.launch {
+            snackbarHostState.showSnackbar("Item added to catalog and synced!")
+          }
         }
       }
     )
@@ -829,8 +846,14 @@ fun ManagerPortalScreen(
 
   // Edit Item Dialog
   editingItem?.let { item ->
+    val itemRecipeCount = recipes.count { it.menuItemId == item.id }
     EditMenuItemDialog(
       item = item,
+      recipeCount = itemRecipeCount,
+      onLinkRecipe = {
+        editingItem = null
+        recipeLinkingItem = item
+      },
       onDismiss = { editingItem = null },
       onConfirm = { name, category, price, desc ->
         viewModel.updateMenuItem(item.id, name, category, price, desc)
@@ -844,6 +867,22 @@ fun ManagerPortalScreen(
         editingItem = null
         scope.launch {
           snackbarHostState.showSnackbar("${item.name} ከሜኑ ተሰርዟል (Deleted from menu)")
+        }
+      }
+    )
+  }
+
+  // Link Recipe Ingredient Dialog (shared with Recipe Matrix)
+  recipeLinkingItem?.let { target ->
+    LinkRecipeIngredientDialog(
+      menuItem = target,
+      availableIngredients = inventory,
+      onDismiss = { recipeLinkingItem = null },
+      onLink = { ingredientName, qty ->
+        viewModel.addOrUpdateRecipe(target.id, ingredientName, qty)
+        recipeLinkingItem = null
+        scope.launch {
+          snackbarHostState.showSnackbar("'${target.name}' ከ '$ingredientName' ($qty) ጋር ተያይዟል!")
         }
       }
     )
@@ -1781,9 +1820,19 @@ private fun WaiterServiceBreakdownCard(
 @Composable
 private fun MenuCatalogTabContent(
   menuItems: List<MenuItem>,
+  recipes: List<RecipeItem>,
   onAddNew: () -> Unit,
-  onEditItem: (MenuItem) -> Unit
+  onEditItem: (MenuItem) -> Unit,
+  onLinkRecipe: (MenuItem) -> Unit
 ) {
+  val recipeCountsByMenu = remember(recipes) {
+    recipes.groupingBy { it.menuItemId }.eachCount()
+  }
+  val linkedCount = remember(menuItems, recipeCountsByMenu) {
+    menuItems.count { (recipeCountsByMenu[it.id] ?: 0) > 0 }
+  }
+  val allLinked = menuItems.isNotEmpty() && linkedCount == menuItems.size
+
   AdaptiveContainer(modifier = Modifier.fillMaxSize()) { paneSpec ->
     Box(
       modifier = Modifier.fillMaxSize(),
@@ -1797,42 +1846,85 @@ private fun MenuCatalogTabContent(
           .padding(horizontal = if (paneSpec.isTabletOrWide) 12.dp else 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
       ) {
-        // Header Row: "Menu Catalog Management" and "+ Add Item" (Screenshot 4)
+        // Header Row: "Menu Catalog Management" and "+ Add Item"
         item {
-          Row(
+          Column(
             modifier = Modifier
               .fillMaxWidth()
               .padding(vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(6.dp)
           ) {
-            Text(
-              text = "Menu Catalog Management",
-              color = GahwaTextPrimary,
-              fontSize = 18.sp,
-              fontWeight = FontWeight.Bold
-            )
-
-            Button(
-              onClick = onAddNew,
-              colors = ButtonDefaults.buttonColors(
-                containerColor = GahwaGold,
-                contentColor = Color(0xFF1E120B)
-              ),
-              shape = RoundedCornerShape(20.dp),
-              modifier = Modifier.testTag("add_item_catalog_button")
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
             ) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
+              Text(
+                text = "Menu Catalog Management",
+                color = GahwaTextPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+              )
+
+              Spacer(modifier = Modifier.width(8.dp))
+
+              Button(
+                onClick = onAddNew,
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = GahwaGold,
+                  contentColor = Color(0xFF1E120B)
+                ),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.testTag("add_item_catalog_button")
+              ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "Add",
+                    modifier = Modifier.size(16.dp)
+                  )
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text(
+                    text = "Add Item",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp,
+                    maxLines = 1,
+                    softWrap = false
+                  )
+                }
+              }
+            }
+
+            // Recipe matrix coverage pill
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = if (allLinked) GahwaGreenText.copy(alpha = 0.14f) else Color(0xFFD97706).copy(alpha = 0.14f),
+              border = BorderStroke(
+                1.dp,
+                if (allLinked) GahwaGreenText.copy(alpha = 0.4f) else Color(0xFFD97706).copy(alpha = 0.4f)
+              )
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+              ) {
                 Icon(
-                  imageVector = Icons.Default.Add,
-                  contentDescription = "Add",
-                  modifier = Modifier.size(16.dp)
+                  imageVector = if (allLinked) Icons.Default.CheckCircle else Icons.Default.Warning,
+                  contentDescription = null,
+                  tint = if (allLinked) GahwaGreenText else Color(0xFFD97706),
+                  modifier = Modifier.size(13.dp)
                 )
-                Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                  text = "Add Item",
+                  text = "$linkedCount/${menuItems.size} Linked • ከአዘገጃጀት ጋር የተያያዘ",
+                  color = if (allLinked) GahwaGreenText else Color(0xFFD97706),
+                  fontSize = 11.5.sp,
                   fontWeight = FontWeight.Bold,
-                  fontSize = 13.5.sp
+                  maxLines = 1,
+                  softWrap = false
                 )
               }
             }
@@ -1851,7 +1943,9 @@ private fun MenuCatalogTabContent(
               rowItems.forEach { item ->
                 MenuCatalogItemCard(
                   item = item,
+                  recipeCount = recipeCountsByMenu[item.id] ?: 0,
                   onEdit = { onEditItem(item) },
+                  onLinkRecipe = { onLinkRecipe(item) },
                   modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
@@ -1866,7 +1960,9 @@ private fun MenuCatalogTabContent(
           items(menuItems, key = { it.id }) { item ->
             MenuCatalogItemCard(
               item = item,
-              onEdit = { onEditItem(item) }
+              recipeCount = recipeCountsByMenu[item.id] ?: 0,
+              onEdit = { onEditItem(item) },
+              onLinkRecipe = { onLinkRecipe(item) }
             )
           }
         }
@@ -1882,9 +1978,12 @@ private fun MenuCatalogTabContent(
 @Composable
 private fun MenuCatalogItemCard(
   item: MenuItem,
+  recipeCount: Int,
   onEdit: () -> Unit,
+  onLinkRecipe: () -> Unit,
   modifier: Modifier = Modifier
 ) {
+  val isLinked = recipeCount > 0
   Card(
     shape = RoundedCornerShape(20.dp),
     colors = CardDefaults.cardColors(containerColor = GahwaCardBg),
@@ -1896,7 +1995,7 @@ private fun MenuCatalogItemCard(
         .padding(14.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
-      // Food/Drink Visual Thumbnail (Screenshot 4 left)
+      // Food/Drink Visual Thumbnail
       val iconVector = when {
         item.category.contains("Coffee", ignoreCase = true) -> Icons.Default.LocalCafe
         item.category.contains("Drink", ignoreCase = true) || item.category.contains("Beverage", ignoreCase = true) -> Icons.Default.LocalBar
@@ -1922,7 +2021,7 @@ private fun MenuCatalogItemCard(
 
       Spacer(modifier = Modifier.width(14.dp))
 
-      // Middle Column: Title, Price & Category, Description
+      // Middle Column: Title, Price & Category, Description, Recipe Link Pill
       Column(
         modifier = Modifier.weight(1f)
       ) {
@@ -1965,6 +2064,46 @@ private fun MenuCatalogItemCard(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis
         )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Box(
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onLinkRecipe)
+            .testTag("menu_item_recipe_badge_${item.id}"),
+          contentAlignment = Alignment.CenterStart
+        ) {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = if (isLinked) GahwaGreenText.copy(alpha = 0.14f) else Color(0xFFD97706).copy(alpha = 0.14f),
+            border = BorderStroke(
+              1.dp,
+              if (isLinked) GahwaGreenText.copy(alpha = 0.45f) else Color(0xFFD97706).copy(alpha = 0.55f)
+            )
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+              Icon(
+                imageVector = if (isLinked) Icons.Default.CheckCircle else Icons.Default.Warning,
+                contentDescription = if (isLinked) "Recipe linked" else "Link recipe ingredient",
+                tint = if (isLinked) GahwaGreenText else Color(0xFFD97706),
+                modifier = Modifier.size(12.dp)
+              )
+              Text(
+                text = if (isLinked) "$recipeCount ግብዓቶች • Recipe" else "ግብዓት አገናኝ • Link Recipe",
+                color = if (isLinked) GahwaGreenText else Color(0xFFD97706),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+              )
+            }
+          }
+        }
       }
 
       Spacer(modifier = Modifier.width(6.dp))
@@ -2462,6 +2601,8 @@ internal fun AddMenuItemDialog(
 @Composable
 private fun EditMenuItemDialog(
   item: MenuItem,
+  recipeCount: Int = 0,
+  onLinkRecipe: (() -> Unit)? = null,
   onDismiss: () -> Unit,
   onConfirm: (String, String, Double, String) -> Unit,
   onDelete: () -> Unit
@@ -2545,6 +2686,33 @@ private fun EditMenuItemDialog(
           modifier = Modifier.padding(top = 4.dp),
           color = Color(0xFFDEC3A6)
         )
+
+        if (onLinkRecipe != null) {
+          OutlinedButton(
+            onClick = onLinkRecipe,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, HbCaramel.copy(alpha = 0.7f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = HbCaramel),
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(48.dp)
+              .testTag("edit_dialog_link_recipe_button")
+          ) {
+            Icon(
+              imageVector = Icons.Default.Link,
+              contentDescription = "Link Recipe Ingredients",
+              modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = "ግብዓቶችን አገናኝ • Recipe ($recipeCount)",
+              fontWeight = FontWeight.Bold,
+              fontSize = 13.sp,
+              maxLines = 1,
+              softWrap = false
+            )
+          }
+        }
 
         if (!confirmDelete) {
           OutlinedButton(

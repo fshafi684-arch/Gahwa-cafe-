@@ -2673,6 +2673,7 @@ class CafeRepository {
       }
       syncInventoryWithRetryState(updatedItem)
     }
+    recalculateAllLinkedMenuCosts()
   }
 
   fun addInventoryItem(name: String, currentStock: Double, unitCost: Double, threshold: Double, unit: String = "units") {
@@ -2722,11 +2723,75 @@ class CafeRepository {
     }
   }
 
-  fun addOrUpdateRecipe(menuItemId: String, ingredientName: String, quantityNeeded: Double) {
-    val newRec = RecipeItem(menuItemId = menuItemId, inventoryItemName = ingredientName.trim(), quantityNeeded = quantityNeeded.coerceAtLeast(0.0))
-    _recipes.update { list ->
-      list.filterNot { it.menuItemId == menuItemId && it.inventoryItemName.equals(ingredientName.trim(), ignoreCase = true) } + newRec
+  fun recalculateMenuItemCostFromRecipes(menuItemId: String) {
+    val itemRecipes = _recipes.value.filter { it.menuItemId == menuItemId }
+    val invMap = _inventory.value.associateBy { it.itemName.trim().lowercase() }
+    val targetMenu = _menuItems.value.find { it.id == menuItemId } ?: return
+    val newCost = if (itemRecipes.isEmpty()) {
+      targetMenu.price * 0.45
+    } else {
+      val sum = itemRecipes.sumOf { rec ->
+        val inv = invMap[rec.inventoryItemName.trim().lowercase()]
+        if (inv != null) rec.quantityNeeded * inv.unitCost else 0.0
+      }
+      if (sum > 0.0) sum else targetMenu.costPrice
     }
+    if (kotlin.math.abs(newCost - targetMenu.costPrice) > 0.001) {
+      val now = System.currentTimeMillis()
+      val updated = targetMenu.copy(costPrice = newCost, updatedAt = now)
+      _menuItems.update { list -> list.map { if (it.id == menuItemId) updated else it } }
+      persistAndSyncMenuItem(updated)
+    }
+  }
+
+  private fun recalculateAllLinkedMenuCosts() {
+    val linkedMenuIds = _recipes.value.map { it.menuItemId }.distinct()
+    linkedMenuIds.forEach { menuId ->
+      recalculateMenuItemCostFromRecipes(menuId)
+    }
+  }
+
+  /**
+   * Connects any unlinked menu items whose names match existing raw inventory items
+   * (exact match first, then clear single-ingredient containment match) with qty 1.0.
+   * Returns the number of menu items newly connected to the recipe matrix.
+   */
+  fun autoConnectMatchingMenuItemsToRecipes(): Int {
+    val inventoryList = _inventory.value
+    if (inventoryList.isEmpty()) return 0
+    val linkedMenuIds = _recipes.value.map { it.menuItemId }.toSet()
+    var connectedCount = 0
+
+    for (menu in _menuItems.value) {
+      if (menu.id in linkedMenuIds) continue
+      val menuNorm = menu.name.trim().lowercase()
+      if (menuNorm.isBlank()) continue
+
+      val matchedInv = inventoryList.firstOrNull {
+        it.itemName.trim().lowercase() == menuNorm
+      } ?: run {
+        val containsMatches = inventoryList.filter { inv ->
+          val invNorm = inv.itemName.trim().lowercase()
+          invNorm.length >= 3 && (menuNorm.contains(invNorm) || invNorm.contains(menuNorm))
+        }
+        if (containsMatches.size == 1) containsMatches.first() else null
+      }
+
+      if (matchedInv != null) {
+        addOrUpdateRecipe(menu.id, matchedInv.itemName, 1.0)
+        connectedCount++
+      }
+    }
+    return connectedCount
+  }
+
+  fun addOrUpdateRecipe(menuItemId: String, ingredientName: String, quantityNeeded: Double) {
+    val cleanIngredient = ingredientName.trim()
+    val newRec = RecipeItem(menuItemId = menuItemId, inventoryItemName = cleanIngredient, quantityNeeded = quantityNeeded.coerceAtLeast(0.0))
+    _recipes.update { list ->
+      list.filterNot { it.menuItemId == menuItemId && it.inventoryItemName.equals(cleanIngredient, ignoreCase = true) } + newRec
+    }
+    recalculateMenuItemCostFromRecipes(menuItemId)
     repoScope.launch {
       recipeDao?.insertRecipe(com.example.data.local.RecipeEntity(menuItemId, newRec.inventoryItemName, newRec.quantityNeeded))
       recipeDao?.getAllRecipes()?.let { allRecs ->
@@ -2739,6 +2804,7 @@ class CafeRepository {
     _recipes.update { list ->
       list.filterNot { it.menuItemId == menuItemId && it.inventoryItemName.equals(ingredientName.trim(), ignoreCase = true) }
     }
+    recalculateMenuItemCostFromRecipes(menuItemId)
     repoScope.launch {
       recipeDao?.deleteRecipe(menuItemId, ingredientName)
       recipeDao?.getAllRecipes()?.let { allRecs ->
@@ -3584,10 +3650,11 @@ class CafeRepository {
     stockQuantity: Int = 50,
     trackStock: Boolean = false,
     lowStockThreshold: Int = 10
-  ) {
+  ): MenuItem {
     val now = System.currentTimeMillis()
+    val uniqueSuffix = java.util.UUID.randomUUID().toString().take(6)
     val newItem = MenuItem(
-      id = "m_${now}",
+      id = "m_${now}_$uniqueSuffix",
       name = name,
       category = category,
       price = price,
@@ -3601,7 +3668,15 @@ class CafeRepository {
     )
     _menuItems.update { it + newItem }
     persistAndSyncMenuItem(newItem)
+    // Automatically link if an exact matching inventory ingredient already exists
+    val exactInv = _inventory.value.firstOrNull {
+      it.itemName.trim().equals(name.trim(), ignoreCase = true)
+    }
+    if (exactInv != null) {
+      addOrUpdateRecipe(newItem.id, exactInv.itemName, 1.0)
+    }
     refreshActiveLowStockAlerts()
+    return _menuItems.value.find { it.id == newItem.id } ?: newItem
   }
 
   fun updateMenuItem(
