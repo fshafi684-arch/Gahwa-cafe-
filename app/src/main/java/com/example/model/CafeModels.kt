@@ -166,7 +166,8 @@ enum class ManagerTab(val title: String) {
 enum class OrderStatus(val label: String) {
   PREPARING("በመዘጋጀት ላይ"),
   READY("ዝግጁ ሆኗል"),
-  SERVED("ተስተናግዷል")
+  SERVED("ተስተናግዷል"),
+  ARCHIVED("ተመዝግቦ ተጠናቋል")
 }
 
 enum class PaymentStatus(val label: String, val amharic: String) {

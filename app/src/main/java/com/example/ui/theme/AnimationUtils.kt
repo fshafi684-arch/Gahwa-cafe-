@@ -102,6 +102,11 @@ fun OrderStatusBadge(
             Color(0xFF5E2A12), // Deep roast text
             "ተስተናግዷል"
         )
+        OrderStatus.ARCHIVED -> Triple(
+            Color(0xFFE0F2FE), // Soft archive blue background
+            Color(0xFF0369A1), // Deep slate blue text
+            "ተመዝግቦ ተጠናቋል"
+        )
     }
 
     // 200ms crossfade animation for background color

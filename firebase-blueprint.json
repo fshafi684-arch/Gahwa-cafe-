@@ -43,7 +43,7 @@
         "tableNumber": { "type": "integer", "description": "Table number" },
         "tableLocation": { "type": "string", "description": "Room/table location" },
         "waiterName": { "type": "string", "description": "Name of waitstaff" },
-        "status": { "type": "string", "enum": ["PREPARING", "READY", "SERVED"] },
+        "status": { "type": "string", "enum": ["PREPARING", "READY", "SERVED", "ARCHIVED"] },
         "totalAmount": { "type": "number", "description": "Total order amount" },
         "totalSalePrice": { "type": "number", "description": "Total order sale price" },
         "cogs": { "type": "number", "description": "Cost of goods sold" },

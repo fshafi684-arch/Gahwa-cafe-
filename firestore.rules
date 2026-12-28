@@ -63,7 +63,7 @@ service cloud.firestore {
       return data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
              isValidCafeId(data.cafeId) &&
              data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
-             data.status is string && data.status in ['PREPARING', 'READY', 'SERVED'] &&
+             data.status is string && data.status in ['PREPARING', 'READY', 'SERVED', 'ARCHIVED'] &&
              data.totalAmount is number && data.totalAmount >= 0 &&
              (!('totalSalePrice' in data) || (data.totalSalePrice is number && data.totalSalePrice >= 0)) &&
              (!('orderNumber' in data) || (data.orderNumber is int && data.orderNumber >= 0)) &&
@@ -529,7 +529,9 @@ service cloud.firestore {
           isApprovedOrderTeamForCafe(existing().cafeId)
         );
       allow delete: if isSignedIn() && isValidId(orderId) &&
-        isApprovedCashierForCafe(existing().cafeId);
+        isApprovedCashierForCafe(existing().cafeId) &&
+        existing().cashierVerified != true &&
+        existing().status != 'ARCHIVED';
     }
 
     match /bank_deposits/{depositId} {

@@ -1559,8 +1559,8 @@ private fun WaiterOrdersQueueView(
   var filterTab by remember { mutableStateOf("ሁሉም") }
   val filteredOrders = remember(orders, filterTab) {
     when (filterTab) {
-      "በሂደት ላይ" -> orders.filter { it.paymentStatus != PaymentStatus.PAID || it.status != OrderStatus.SERVED }
-      "የተጠናቀቁ" -> orders.filter { it.paymentStatus == PaymentStatus.PAID && it.status == OrderStatus.SERVED }
+      "በሂደት ላይ" -> orders.filter { it.paymentStatus != PaymentStatus.PAID || (it.status != OrderStatus.SERVED && it.status != OrderStatus.ARCHIVED) }
+      "የተጠናቀቁ" -> orders.filter { it.status == OrderStatus.ARCHIVED || (it.paymentStatus == PaymentStatus.PAID && it.status == OrderStatus.SERVED) }
       else -> orders
     }
   }
@@ -1621,8 +1621,8 @@ private fun WaiterOrdersQueueView(
           .padding(bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
-        val pendingCount = orders.count { it.paymentStatus != PaymentStatus.PAID || it.status != OrderStatus.SERVED }
-        val completedCount = orders.count { it.paymentStatus == PaymentStatus.PAID && it.status == OrderStatus.SERVED }
+        val pendingCount = orders.count { it.paymentStatus != PaymentStatus.PAID || (it.status != OrderStatus.SERVED && it.status != OrderStatus.ARCHIVED) }
+        val completedCount = orders.count { it.status == OrderStatus.ARCHIVED || (it.paymentStatus == PaymentStatus.PAID && it.status == OrderStatus.SERVED) }
 
         listOf(
           "ሁሉም" to "ሁሉም (${orders.size})",

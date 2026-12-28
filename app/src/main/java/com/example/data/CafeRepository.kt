@@ -1772,6 +1772,10 @@ class CafeRepository {
       list.map { order ->
         if (order.id == orderId) {
           val previousStatus = order.status
+          // Never regress an archived historical order back to an active status via generic status updates
+          if (previousStatus == OrderStatus.ARCHIVED && newStatus != OrderStatus.ARCHIVED) {
+            return@map order
+          }
           val updated = order.copy(status = newStatus, syncPending = true)
           syncedUpdate = updated
           orderDao?.let { dao ->
@@ -1816,12 +1820,118 @@ class CafeRepository {
   }
 
   /**
-   * Deletes an order. Strictly restricted to Cashier callers only — Waiters, Chefs, and Managers
-   * are blocked from deleting orders (both before and after verification).
+   * Archives a verified/completed order instead of permanently deleting it so daily, monthly,
+   * and yearly financial reports remain completely intact while removing it from active queues.
+   */
+  fun archiveOrderByCashier(
+    orderId: String,
+    cashierName: String? = null,
+    note: String? = null,
+    callerIsCashier: Boolean = false
+  ): CafeOrder? {
+    if (!callerIsCashier) {
+      runCatching { Log.w("CafeRepository", "Blocked unauthorized order archive attempt for $orderId (Cashier role required)") }
+      return null
+    }
+    val now = System.currentTimeMillis()
+    var archivedOrder: CafeOrder? = null
+    var orderToCredit: CafeOrder? = null
+    _orders.update { list ->
+      list.map { order ->
+        if (order.id == orderId) {
+          if (order.status == OrderStatus.ARCHIVED) {
+            archivedOrder = order
+            return@map order
+          }
+          val wasAlreadyVerified = order.cashierVerified
+          val updated = order.copy(
+            status = OrderStatus.ARCHIVED,
+            cashierVerified = true,
+            cashierVerifiedBy = cashierName?.takeIf { it.isNotBlank() } ?: order.cashierVerifiedBy,
+            cashierVerifiedAt = order.cashierVerifiedAt ?: now,
+            cashierNote = note ?: order.cashierNote,
+            syncPending = true
+          )
+          archivedOrder = updated
+          if (!wasAlreadyVerified) {
+            orderToCredit = updated
+          }
+          orderDao?.let { dao ->
+            repoScope.launch {
+              dao.insertOrder(OrderEntity.fromDomainModel(updated, isSynced = false, syncPending = true))
+            }
+          }
+          updated
+        } else {
+          order
+        }
+      }
+    }
+    archivedOrder?.let { order ->
+      firebaseSync?.syncOrder(order)
+      orderToCredit?.let { ord ->
+        incrementWaiterStats(ord.waiterName, ord.total)
+      }
+      val remainingOnTable = _orders.value.any {
+        it.tableNumber == order.tableNumber &&
+          it.tableLocation == order.tableLocation &&
+          it.status != OrderStatus.SERVED &&
+          it.status != OrderStatus.ARCHIVED
+      }
+      if (!remainingOnTable && !order.isTakeaway) {
+        clearTable(order.tableNumber, order.tableLocation)
+      }
+    }
+    return archivedOrder
+  }
+
+  /**
+   * Restores an accidentally archived order back to its previous active status without altering inventory.
+   */
+  fun restoreArchivedOrder(
+    orderId: String,
+    previousStatus: OrderStatus,
+    callerIsCashier: Boolean = false
+  ): Boolean {
+    if (!callerIsCashier || previousStatus == OrderStatus.ARCHIVED) return false
+    var restored: CafeOrder? = null
+    _orders.update { list ->
+      list.map { order ->
+        if (order.id == orderId && order.status == OrderStatus.ARCHIVED) {
+          val updated = order.copy(status = previousStatus, syncPending = true)
+          restored = updated
+          orderDao?.let { dao ->
+            repoScope.launch {
+              dao.insertOrder(OrderEntity.fromDomainModel(updated, isSynced = false, syncPending = true))
+            }
+          }
+          updated
+        } else {
+          order
+        }
+      }
+    }
+    restored?.let { order ->
+      firebaseSync?.syncOrder(order)
+      return true
+    }
+    return false
+  }
+
+  /**
+   * Deletes an unverified order. Strictly restricted to Cashier callers only — Waiters, Chefs,
+   * and Managers are blocked. Verified or archived orders are NEVER permanently deleted; they
+   * are archived instead so financial reporting remains intact.
    */
   fun deleteOrder(orderId: String, callerIsCashier: Boolean = false): CafeOrder? {
     if (!callerIsCashier) {
       runCatching { Log.w("CafeRepository", "Blocked unauthorized order deletion attempt for $orderId (Cashier role required)") }
+      return null
+    }
+    val existingTarget = _orders.value.find { it.id == orderId } ?: return null
+    if (existingTarget.cashierVerified || existingTarget.status == OrderStatus.ARCHIVED) {
+      runCatching { Log.i("CafeRepository", "Archiving verified order $orderId instead of permanently deleting it") }
+      archiveOrderByCashier(orderId, callerIsCashier = true)
       return null
     }
     var deletedOrder: CafeOrder? = null
@@ -1902,7 +2012,10 @@ class CafeRepository {
       }
       firebaseSync?.deleteServewareRecordFromFirestore("sw_$orderId")
       val remainingOnTable = _orders.value.any {
-        it.tableNumber == order.tableNumber && it.tableLocation == order.tableLocation && it.status != OrderStatus.SERVED
+        it.tableNumber == order.tableNumber &&
+          it.tableLocation == order.tableLocation &&
+          it.status != OrderStatus.SERVED &&
+          it.status != OrderStatus.ARCHIVED
       }
       if (!remainingOnTable && !order.isTakeaway) {
         clearTable(order.tableNumber, order.tableLocation)
@@ -1943,7 +2056,7 @@ class CafeRepository {
     }
     firebaseSync?.syncOrder(orderToRestore)
     ensureServewareRecordForOrder(orderToRestore, syncToCloud = true)
-    if (!orderToRestore.isTakeaway && orderToRestore.status != OrderStatus.SERVED) {
+    if (!orderToRestore.isTakeaway && orderToRestore.status != OrderStatus.SERVED && orderToRestore.status != OrderStatus.ARCHIVED) {
       _tables.update { tableList ->
         tableList.map { table ->
           if (table.number == orderToRestore.tableNumber && table.room == orderToRestore.tableLocation) {
@@ -2773,7 +2886,7 @@ class CafeRepository {
             cashierVerifiedBy = cashierName,
             cashierVerifiedAt = now,
             cashierNote = note ?: order.cashierNote,
-            status = if (order.status == OrderStatus.READY || order.status == OrderStatus.SERVED) order.status else OrderStatus.PREPARING,
+            status = if (order.status == OrderStatus.READY || order.status == OrderStatus.SERVED || order.status == OrderStatus.ARCHIVED) order.status else OrderStatus.PREPARING,
             syncPending = true
           )
           syncedUpdate = updated
@@ -3635,7 +3748,7 @@ class CafeRepository {
 
   fun calculateProfitSummary(): ProfitSummary {
     val completedOrders = _orders.value.filter {
-      it.cashierVerified || it.paymentStatus == PaymentStatus.PAID || it.status == OrderStatus.SERVED
+      it.cashierVerified || it.paymentStatus == PaymentStatus.PAID || it.status == OrderStatus.SERVED || it.status == OrderStatus.ARCHIVED
     }
     val menuMap = _menuItems.value.associateBy { it.id }
 
@@ -3693,7 +3806,7 @@ class CafeRepository {
 
   fun calculateMenuItemStockProfits(): List<MenuItemStockProfit> {
     val completedOrders = _orders.value.filter {
-      it.cashierVerified || it.paymentStatus == PaymentStatus.PAID || it.status == OrderStatus.SERVED
+      it.cashierVerified || it.paymentStatus == PaymentStatus.PAID || it.status == OrderStatus.SERVED || it.status == OrderStatus.ARCHIVED
     }
     val menuMap = _menuItems.value.associateBy { it.id }
 
@@ -3736,7 +3849,7 @@ class CafeRepository {
     val cleanName = waiterName.takeWhile { it != '(' }.trim()
     return _orders.value
       .filter {
-        it.status == OrderStatus.SERVED && (
+        (it.status == OrderStatus.SERVED || it.status == OrderStatus.ARCHIVED) && (
           it.waiterName.equals(waiterName, ignoreCase = true) ||
           it.waiterName.contains(cleanName, ignoreCase = true) ||
           waiterName.contains(it.waiterName, ignoreCase = true)

@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
@@ -73,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.CafeOrder
+import com.example.model.OrderStatus
 import com.example.model.CashierTab
 import com.example.model.CloudSyncStatus
 import com.example.model.ServewareStatus
@@ -121,15 +123,17 @@ fun CashierPortalScreen(
 
   var currentTab by remember { mutableStateOf(CashierTab.PENDING) }
   var orderPendingDelete by remember { mutableStateOf<CafeOrder?>(null) }
+  var orderPendingArchive by remember { mutableStateOf<CafeOrder?>(null) }
   val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
 
-  // Calculations - Order Verification Pipeline, Serveware & EOD
-  val pendingOrders = orders.filter { !it.cashierVerified }
-  val verifiedOrders = orders.filter { it.cashierVerified }
+  // Calculations - Active Order Verification Pipeline (Archived orders stay intact in Reports & EOD)
+  val pendingOrders = orders.filter { !it.cashierVerified && it.status != OrderStatus.ARCHIVED }
+  val verifiedOrders = orders.filter { it.cashierVerified && it.status != OrderStatus.ARCHIVED }
+  val activeOrders = pendingOrders + verifiedOrders
   val totalPendingAmount = pendingOrders.sumOf { it.total }
   val totalVerifiedAmount = verifiedOrders.sumOf { it.total }
-  val totalOrdersAmount = orders.sumOf { it.total }
+  val totalOrdersAmount = activeOrders.sumOf { it.total }
   val pendingServewareCount = servewareRecords.count { it.status != ServewareStatus.CASHIER_VERIFIED }
   val todayLabel = remember { todayDateLabel() }
   val eodReconciliations = remember(orders, waiters, shiftReconciliations, todayLabel) {
@@ -263,7 +267,7 @@ fun CashierPortalScreen(
                   pendingAmount = totalPendingAmount,
                   verifiedCount = verifiedOrders.size,
                   verifiedAmount = totalVerifiedAmount,
-                  totalCount = orders.size,
+                  totalCount = activeOrders.size,
                   totalAmount = totalOrdersAmount
                 )
               },
@@ -286,11 +290,11 @@ fun CashierPortalScreen(
                   pendingAmount = totalPendingAmount,
                   verifiedCount = verifiedOrders.size,
                   verifiedAmount = totalVerifiedAmount,
-                  totalCount = orders.size,
+                  totalCount = activeOrders.size,
                   totalAmount = totalOrdersAmount
                 )
               },
-              onDeleteOrder = { order -> orderPendingDelete = order }
+              onArchiveOrder = { order -> orderPendingArchive = order }
             )
           }
 
@@ -388,6 +392,63 @@ fun CashierPortalScreen(
           },
           dismissButton = {
             TextButton(onClick = { orderPendingDelete = null }) {
+              Text("ተመለስ (Cancel)", color = HbDarkRoast)
+            }
+          }
+        )
+      }
+
+      orderPendingArchive?.let { target ->
+        AlertDialog(
+          onDismissRequest = { orderPendingArchive = null },
+          containerColor = GahwaDialogBg,
+          shape = RoundedCornerShape(20.dp),
+          title = {
+            Text(
+              text = "ትዕዛዝ #${target.orderNumber} ይጠናቀቅ እና ይመዝገብ?",
+              color = HbDarkRoast,
+              fontWeight = FontWeight.Bold,
+              fontSize = 17.sp
+            )
+          },
+          text = {
+            Text(
+              text = "ይህ የተረጋገጠ ትዕዛዝ (${"%,.2f".format(target.total)} ብር) ከካሼር ንቁ ዝርዝር ይነሳል፣ ነገር ግን ሙሉ የገንዘብ መረጃው ለዕለት፣ ወርሃዊ እና ዓመታዊ ሪፖርቶች በአስተማማኝ ሁኔታ ተመዝግቦ ይቆያል።",
+              color = GahwaTextSecondary,
+              fontSize = 13.5.sp
+            )
+          },
+          confirmButton = {
+            Button(
+              onClick = {
+                val toArchive = target
+                val previousStatus = toArchive.status
+                orderPendingArchive = null
+                val archived = viewModel.archiveOrderByCashier(toArchive.id, activeCashierName)
+                scope.launch {
+                  if (archived != null) {
+                    val res = snackbarHostState.showSnackbar(
+                      message = "ትዕዛዝ #${toArchive.orderNumber} በታሪክ መዝገብ ተቀምጧል (Archived)",
+                      actionLabel = "መልስ (UNDO)",
+                      duration = SnackbarDuration.Short
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                      viewModel.restoreArchivedOrder(toArchive.id, previousStatus)
+                    }
+                  } else {
+                    snackbarHostState.showSnackbar("ትዕዛዝ ማጠናቀቅ የሚችለው የካሼር መለያ ብቻ ነው")
+                  }
+                }
+              },
+              colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0369A1), contentColor = Color.White),
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.testTag("confirm_cashier_archive_order_btn")
+            ) {
+              Text("አጠናቅቅ • Archive", fontWeight = FontWeight.Bold)
+            }
+          },
+          dismissButton = {
+            TextButton(onClick = { orderPendingArchive = null }) {
               Text("ተመለስ (Cancel)", color = HbDarkRoast)
             }
           }
@@ -1057,7 +1118,7 @@ private fun PendingOrderCard(
 private fun VerifiedOrdersView(
   orders: List<CafeOrder>,
   metricsHeader: @Composable () -> Unit,
-  onDeleteOrder: (CafeOrder) -> Unit
+  onArchiveOrder: (CafeOrder) -> Unit
 ) {
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -1079,7 +1140,7 @@ private fun VerifiedOrdersView(
     } else {
       items(orders, key = { it.id }) { order ->
         Box(modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
-          VerifiedOrderCard(order = order, onDeleteOrder = onDeleteOrder)
+          VerifiedOrderCard(order = order, onArchiveOrder = onArchiveOrder)
         }
       }
     }
@@ -1114,7 +1175,7 @@ private fun VerifiedOrdersEmptyCard() {
 @Composable
 private fun VerifiedOrderCard(
   order: CafeOrder,
-  onDeleteOrder: (CafeOrder) -> Unit
+  onArchiveOrder: (CafeOrder) -> Unit
 ) {
   Card(
     modifier = Modifier.fillMaxWidth(),
@@ -1249,21 +1310,32 @@ private fun VerifiedOrderCard(
           maxLines = 1,
           softWrap = false
         )
-        Box(
+        Button(
+          onClick = { onArchiveOrder(order) },
+          colors = ButtonDefaults.buttonColors(
+            containerColor = Color(0xFFE0F2FE),
+            contentColor = Color(0xFF0369A1)
+          ),
+          border = BorderStroke(1.dp, Color(0xFF7DD3FC)),
+          shape = RoundedCornerShape(10.dp),
+          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
           modifier = Modifier
-            .size(48.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(GahwaRedBg)
-            .border(BorderStroke(1.dp, GahwaRedBorder), RoundedCornerShape(10.dp))
-            .clickable { onDeleteOrder(order) }
-            .testTag("cashier_delete_order_btn_${order.id}"),
-          contentAlignment = Alignment.Center
+            .heightIn(min = 48.dp)
+            .testTag("cashier_archive_order_btn_${order.id}")
         ) {
           Icon(
-            imageVector = Icons.Default.Delete,
-            contentDescription = "Delete Verified Order",
-            tint = GahwaRedText,
-            modifier = Modifier.size(19.dp)
+            imageVector = Icons.Default.Archive,
+            contentDescription = "Archive Completed Order",
+            tint = Color(0xFF0369A1),
+            modifier = Modifier.size(16.dp)
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = "አጠናቅቅ • Archive",
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
           )
         }
       }

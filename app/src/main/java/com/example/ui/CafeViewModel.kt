@@ -1104,6 +1104,25 @@ class CafeViewModel(
     return repository.deleteOrder(orderId, callerIsCashier = true)
   }
 
+  fun archiveOrderByCashier(
+    orderId: String,
+    cashierName: String? = null,
+    note: String? = null
+  ): CafeOrder? {
+    if (!canCurrentUserDeleteOrders()) return null
+    return repository.archiveOrderByCashier(
+      orderId = orderId,
+      cashierName = cashierName,
+      note = note,
+      callerIsCashier = true
+    )
+  }
+
+  fun restoreArchivedOrder(orderId: String, previousStatus: OrderStatus): Boolean {
+    if (!canCurrentUserDeleteOrders()) return false
+    return repository.restoreArchivedOrder(orderId, previousStatus, callerIsCashier = true)
+  }
+
   fun restoreOrder(order: CafeOrder): Boolean {
     if (!canCurrentUserDeleteOrders()) return false
     return repository.restoreOrder(order, callerIsCashier = true)

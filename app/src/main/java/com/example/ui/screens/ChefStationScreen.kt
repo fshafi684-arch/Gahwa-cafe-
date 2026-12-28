@@ -228,12 +228,12 @@ fun ChefStationScreen(
   var selectedFilter by remember { mutableStateOf(KitchenStatusFilter.ALL) }
   var selectedSort by remember { mutableStateOf(KitchenQueueSort.PRIORITY_OLDEST) }
 
-  // ONLY display orders verified by cashier before displaying on kitchen portal
+  // ONLY display active (non-archived) orders verified by cashier before displaying on kitchen portal
   val verifiedKitchenOrders = remember(orders) {
-    orders.filter { it.cashierVerified }
+    orders.filter { it.cashierVerified && it.status != OrderStatus.ARCHIVED }
   }
 
-  val activeOrders = verifiedKitchenOrders.filter { it.status != OrderStatus.SERVED }
+  val activeOrders = verifiedKitchenOrders.filter { it.status != OrderStatus.SERVED && it.status != OrderStatus.ARCHIVED }
   val activeCount = activeOrders.size
   val urgentCount = activeOrders.count { (currentTimeMillis - it.timestamp) >= 10 * 60 * 1000L }
   val attentionCount = activeOrders.count {
@@ -1001,8 +1001,8 @@ private fun ChefOrderCard(
                 )
               }
             }
-            OrderStatus.SERVED -> {
-              // Completed orders
+            OrderStatus.SERVED, OrderStatus.ARCHIVED -> {
+              // Completed / archived orders
             }
           }
         }

@@ -214,7 +214,7 @@ object PdfReportExporter {
     val windowOrders = orders.filter { it.timestamp in startMillis..endMillis }
     val verifiedOrders = windowOrders.filter { it.cashierVerified || it.paymentStatus == PaymentStatus.PAID }
     val servedCandidateOrders = windowOrders.filter {
-      it.status == OrderStatus.SERVED || it.cashierVerified || it.paymentStatus == PaymentStatus.PAID
+      it.status == OrderStatus.SERVED || it.status == OrderStatus.ARCHIVED || it.cashierVerified || it.paymentStatus == PaymentStatus.PAID
     }
 
     val totalRev = verifiedOrders.sumOf { it.total }

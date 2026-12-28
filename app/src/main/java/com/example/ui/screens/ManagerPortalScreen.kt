@@ -1000,7 +1000,7 @@ private fun DailyReportTabContent(
   val totalOrdersVerified = verifiedTodayOrders.size
   val avgOrderValue = if (totalOrdersVerified > 0) todayRevenueValue / totalOrdersVerified else 0.0
   val unverifiedServedCount = remember(todayOrders) {
-    todayOrders.count { !it.cashierVerified && it.status == OrderStatus.SERVED }
+    todayOrders.count { !it.cashierVerified && (it.status == OrderStatus.SERVED || it.status == OrderStatus.ARCHIVED) }
   }
 
   val pendingApprovalCount = remember(registeredAccounts) {

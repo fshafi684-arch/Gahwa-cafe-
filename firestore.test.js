@@ -1263,18 +1263,32 @@ test("Cashier-only order deletion and unique single-use personal staff invites",
   const cashierDb = testEnv.authenticatedContext(CASHIER, { email: "cashier@cafe.com", email_verified: true }).firestore();
   const otherDb = testEnv.authenticatedContext(OTHER_STAFF, { email: "newstaff@cafe.com", email_verified: true }).firestore();
 
-  // Waiter places an order
+  // Waiter places an unverified order -> Waiter and Manager CANNOT delete it; Cashier CAN cancel/delete it
   await assertSucceeds(
     waiterDb.collection("orders").doc("ord_cashier_delete_check").set({
       id: "ord_cashier_delete_check", cafeId: CAFE_A_ID, userId: WAITER,
-      status: "PREPARING", totalAmount: 100.0, cashierVerified: true, updatedAt: pastTs(),
+      status: "PREPARING", totalAmount: 100.0, cashierVerified: false, updatedAt: pastTs(),
     })
   );
-
-  // Waiter and Manager CANNOT delete the order; ONLY Cashier CAN delete it
   await assertFails(waiterDb.collection("orders").doc("ord_cashier_delete_check").delete());
   await assertFails(mgrDb.collection("orders").doc("ord_cashier_delete_check").delete());
   await assertSucceeds(cashierDb.collection("orders").doc("ord_cashier_delete_check").delete());
+
+  // Verified order CANNOT be hard-deleted (even by Cashier); it CAN be archived instead
+  await assertSucceeds(
+    waiterDb.collection("orders").doc("ord_verified_archive_check").set({
+      id: "ord_verified_archive_check", cafeId: CAFE_A_ID, userId: WAITER,
+      status: "SERVED", totalAmount: 250.0, cashierVerified: true, updatedAt: pastTs(),
+    })
+  );
+  await assertFails(cashierDb.collection("orders").doc("ord_verified_archive_check").delete());
+  await assertSucceeds(
+    cashierDb.collection("orders").doc("ord_verified_archive_check").update({
+      status: "ARCHIVED", updatedAt: pastTs(),
+    })
+  );
+  await assertFails(cashierDb.collection("orders").doc("ord_verified_archive_check").delete());
+  await assertFails(mgrDb.collection("orders").doc("ord_verified_archive_check").delete());
 
   // Waiter CANNOT create a personal staff invite; Manager CAN
   await assertFails(

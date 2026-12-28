@@ -130,4 +130,54 @@ class DailyReportScopingTest {
       result.map { it.id }
     )
   }
+
+  @Test
+  fun `archiving verified order keeps financial data intact across daily monthly and yearly reports`() = runBlocking {
+    val repo = CafeRepository()
+    val vm = CafeViewModel(repo)
+    val now = System.currentTimeMillis()
+
+    val verifiedOrder = CafeOrder(
+      id = "ord_ver_1", orderNumber = 10, tableNumber = 2, tableLocation = "ውስጥ", waiterName = "Abebe",
+      timeAgo = "now", items = listOf(OrderItem("m1", "Buna", 3, 100.0, unitCost = 40.0)),
+      status = OrderStatus.SERVED, timestamp = now,
+      paymentStatus = PaymentStatus.PAID, paymentMethod = PaymentMethod.CASH,
+      cashierVerified = true, cashierVerifiedBy = "Cashier A", cashierVerificationMethod = PaymentMethod.CASH,
+      totalSalePrice = 300.0, cogs = 120.0, netProfit = 180.0
+    )
+
+    val ordersField = CafeRepository::class.java.getDeclaredField("_orders")
+    ordersField.isAccessible = true
+    @Suppress("UNCHECKED_CAST")
+    val ordersFlow = ordersField.get(repo) as MutableStateFlow<List<CafeOrder>>
+    ordersFlow.value = listOf(verifiedOrder)
+
+    // Attempted delete on a verified order must NOT delete it — it must archive it instead
+    val deletedResult = repo.deleteOrder("ord_ver_1", callerIsCashier = true)
+    assertEquals(null, deletedResult)
+    assertEquals(1, repo.orders.value.size)
+    assertEquals(OrderStatus.ARCHIVED, repo.orders.value.first().status)
+    assertEquals(true, repo.orders.value.first().cashierVerified)
+
+    // Archived order must be excluded from Live Queue
+    assertEquals(0, com.example.ui.screens.filterActiveLiveQueueToday(repo.orders.value, nowMillis = now).size)
+
+    // Archived order must NOT regress back to PREPARING via generic status updates
+    repo.updateOrderStatus("ord_ver_1", OrderStatus.PREPARING)
+    assertEquals(OrderStatus.ARCHIVED, repo.orders.value.first().status)
+
+    // Daily, monthly, and yearly reports MUST still include the archived order
+    val dailyTotal = withTimeout(5000L) { vm.totalDailyRevenue.first { it > 0.0 } }
+    assertEquals(300.0, dailyTotal, 0.01)
+
+    val monthTotal = com.example.analytics.RevenueAnalytics.calculateCurrentMonthTrend(repo.orders.value, now).sumOf { it.totalRevenue }
+    val yearTotal = com.example.analytics.RevenueAnalytics.calculateCurrentYearTrend(repo.orders.value, now).sumOf { it.totalRevenue }
+    assertEquals(300.0, monthTotal, 0.01)
+    assertEquals(300.0, yearTotal, 0.01)
+
+    // Explicit undo restores previous status without losing the order
+    val restored = repo.restoreArchivedOrder("ord_ver_1", OrderStatus.SERVED, callerIsCashier = true)
+    assertEquals(true, restored)
+    assertEquals(OrderStatus.SERVED, repo.orders.value.first().status)
+  }
 }
